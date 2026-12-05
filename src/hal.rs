@@ -96,6 +96,11 @@ impl TouchHal {
         if let Err(error) = self.xiaomi_touch.enable_dt2w(self.config.enable_dt2w).await {
             warn!("xiaomi-touch DT2W setup skipped: {error}");
         }
+        if let Err(error) =
+            self.set_input_dt2w(self.config.enable_dt2w && self.config.gestures.double_tap.enabled)
+        {
+            warn!("evdev DT2W setup skipped: {error}");
+        }
         if let Err(error) = self.xiaomi_touch.enable_fod(true).await {
             debug!("xiaomi-touch FOD setup skipped: {error}");
         }
@@ -125,6 +130,9 @@ impl TouchHal {
         }
         if let Err(error) = self.procfs.disable_dt2w() {
             debug!("Could not disarm tp_gesture: {error}");
+        }
+        if let Err(error) = self.set_input_dt2w(false) {
+            debug!("evdev DT2W disable skipped: {error}");
         }
 
         info!("All touch services stopped");
@@ -249,12 +257,30 @@ impl TouchHal {
 
     pub async fn set_dt2w(&self, enable: bool) -> TouchResult<()> {
         self.dt2w_enabled.store(enable, Ordering::Release);
-        self.xiaomi_touch.enable_dt2w(enable).await?;
-        if enable {
-            self.procfs.enable_dt2w()?;
+        // These are independent backends: an absent Xiaomi misc device must
+        // not prevent the procfs or SYN_CONFIG switch from being attempted.
+        let touch_result = self.xiaomi_touch.enable_dt2w(enable).await;
+        let procfs_result = if enable {
+            self.procfs.enable_dt2w()
         } else {
-            self.procfs.disable_dt2w()?;
+            self.procfs.disable_dt2w()
+        };
+        let input_result = self.set_input_dt2w(enable);
+        if touch_result.is_ok() || procfs_result.is_ok() || input_result.is_ok() {
+            Ok(())
+        } else {
+            input_result
         }
+    }
+
+    fn set_input_dt2w(&self, enable: bool) -> TouchResult<()> {
+        crate::evdev::set_dt2w(&self.config.dt2w_input_path, enable)?;
+        info!(
+            "DT2W {} through {} (EV_SYN/SYN_CONFIG {})",
+            if enable { "enabled" } else { "disabled" },
+            self.config.dt2w_input_path.display(),
+            if enable { 5 } else { 4 }
+        );
         Ok(())
     }
 
@@ -305,5 +331,84 @@ impl TouchHal {
 
     pub async fn get_all_modes(&self) -> TouchResult<[[i32; 6]; 16]> {
         self.xiaomi_touch.get_all_modes().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dt2w_backends_are_attempted_independently() {
+        let directory = std::env::temp_dir().join(format!(
+            "oplus-touch-hal-dt2w-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let input_path = directory.join("event3");
+        let procfs_path = directory.join("proc/tp_gesture");
+        std::fs::File::create(&input_path).unwrap();
+
+        // Construct without initialization so this test never touches real
+        // sysfs, input, uinput, sensors, or Android framework services.
+        let config = TouchConfig {
+            dt2w_input_path: input_path.clone(),
+            enable_aod: false,
+            enable_dt2w: false,
+            enable_gestures: false,
+            enable_raise_to_wake: false,
+            ..TouchConfig::default()
+        };
+        let hal = TouchHal {
+            xiaomi_touch: Arc::new(XiaomiTouch::unavailable("test-only")),
+            sysfs: Arc::new(SysfsManager::new(config.sysfs.clone())),
+            procfs: Arc::new(ProcfsTouch::new(procfs_path.to_str().unwrap(), "test-only")),
+            config,
+            gesture_handler: Arc::new(Mutex::new(None)),
+            aod_gesture_handler: Arc::new(Mutex::new(None)),
+            aod_manager: Arc::new(Mutex::new(None)),
+            raise_to_wake: Arc::new(Mutex::new(None)),
+            dt2w_enabled: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(Mutex::new(false)),
+        };
+        let input_value = || {
+            let bytes = std::fs::read(&input_path).unwrap();
+            assert_eq!(bytes.len(), std::mem::size_of::<libc::input_event>());
+            unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<libc::input_event>()).value }
+        };
+
+        // Missing Xiaomi and procfs nodes must not block the evdev backend.
+        hal.set_dt2w(true).await.unwrap();
+        assert_eq!(input_value(), 5);
+        assert!(hal.dt2w_enabled.load(Ordering::Acquire));
+        hal.set_dt2w(false).await.unwrap();
+        assert_eq!(input_value(), 4);
+        assert!(!hal.dt2w_enabled.load(Ordering::Acquire));
+
+        // Disabled startup and service shutdown must also write the off event.
+        hal.start_all().await.unwrap();
+        assert_eq!(input_value(), 4);
+        hal.set_dt2w(true).await.unwrap();
+        hal.stop_all().await.unwrap();
+        assert_eq!(input_value(), 4);
+
+        // A working procfs backend must still be used if evdev disappears.
+        std::fs::create_dir(directory.join("proc")).unwrap();
+        hal.set_dt2w(true).await.unwrap();
+        assert_eq!(input_value(), 5);
+        assert_eq!(std::fs::read_to_string(&procfs_path).unwrap(), "1\n");
+        std::fs::remove_file(&input_path).unwrap();
+        hal.set_dt2w(false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&procfs_path).unwrap(), "0\n");
+        assert!(!input_path.exists());
+
+        std::fs::remove_file(&procfs_path).unwrap();
+        std::fs::remove_dir(directory.join("proc")).unwrap();
+        assert!(hal.set_dt2w(true).await.is_err());
+        std::fs::remove_dir(directory).unwrap();
     }
 }

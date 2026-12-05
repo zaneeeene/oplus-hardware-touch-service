@@ -35,6 +35,11 @@ The daemon is one executable with long-lived workers:
 No runtime configuration file is used. Defaults are compiled from
 `include/oplus_touch/config.hpp`.
 
+DT2W also uses the FocalTech evdev switch: the HAL writes the equivalent of
+`sendevent /dev/input/event3 0 1 5` when enabling and `0 1 4` when disabling
+or stopping. The device node is the compiled-in `dt2w_input_path`; the
+Xiaomi touch and `/proc/tp_gesture` backends remain independent fallbacks.
+
 ## Requirements
 
 - Android NDK r26 or r27

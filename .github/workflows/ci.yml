@@ -32,6 +32,27 @@ jobs:
           bash -n tools/capture-aod-dt2w-logs.sh
           sh -n tools/android-linker.sh
 
+  cpp-check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backlight: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build C++ HAL and tests
+        run: |
+          cmake -S cpp -B build/cpp-check \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DOPLUS_TOUCH_BACKLIGHT=${{ matrix.backlight }}
+          cmake --build build/cpp-check --parallel 2
+
+      - name: Run C++ tests
+        run: |
+          ctest --test-dir build/cpp-check --output-on-failure
+          build/cpp-check/bin/vendor.oplus.hardware.touch-V2-service --test
+
   android-build:
     runs-on: ubuntu-latest
     strategy:

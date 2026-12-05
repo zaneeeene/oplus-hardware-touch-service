@@ -1,5 +1,6 @@
 #include "oplus_touch/config.hpp"
 #include "oplus_touch/doze.hpp"
+#include "oplus_touch/evdev.hpp"
 #include "oplus_touch/gesture.hpp"
 #include "oplus_touch/panel_feature.hpp"
 #include "oplus_touch/procfs.hpp"
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <linux/input.h>
 #include <string>
 #include <unistd.h>
 
@@ -31,6 +33,7 @@ void test_config() {
     const oplus::touch::TouchConfig config;
     CHECK(config.xiaomi_touch_path == "/dev/xiaomi-touch");
     CHECK(config.tp_gesture_path == "/proc/tp_gesture");
+    CHECK(config.dt2w_input_path == "/dev/input/event3");
     CHECK(config.enable_aod);
     CHECK(config.enable_dt2w);
     CHECK(config.enable_gestures);
@@ -136,6 +139,33 @@ void test_procfs() {
     std::filesystem::remove(path);
 }
 
+void test_input_dt2w() {
+    using namespace oplus::touch;
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         ("oplus-touch-cpp-evdev-" + std::to_string(getpid())))
+            .string();
+    CHECK(!set_input_dt2w(path, true));
+    CHECK(!std::filesystem::exists(path));
+    {
+        std::ofstream stream(path, std::ios::binary);
+    }
+    for (bool enable : {true, false}) {
+        CHECK(set_input_dt2w(path, enable));
+        CHECK(std::filesystem::file_size(path) == sizeof(struct input_event));
+        struct input_event event{};
+        std::ifstream stream(path, std::ios::binary);
+        stream.read(reinterpret_cast<char*>(&event), sizeof(event));
+        CHECK(stream.gcount() == static_cast<std::streamsize>(sizeof(event)));
+        CHECK(event.time.tv_sec == 0);
+        CHECK(event.time.tv_usec == 0);
+        CHECK(event.type == EV_SYN);
+        CHECK(event.code == SYN_CONFIG);
+        CHECK(event.value == (enable ? 5 : 4));
+    }
+    std::filesystem::remove(path);
+}
+
 void test_xiaomi_abi() {
     using namespace oplus::touch;
     CHECK(XiaomiTouch::ioctl_request(XiaomiTouchCmd::SetCurValue) == 0x5400UL);
@@ -213,6 +243,7 @@ int main() {
     test_screen_state();
     test_taps();
     test_procfs();
+    test_input_dt2w();
     test_xiaomi_abi();
     test_doze_logic();
     test_panel_feature();

@@ -16,6 +16,9 @@ pub struct TouchConfig {
     /// Path to touchscreen device for gestures
     pub touchscreen_path: PathBuf,
 
+    /// Evdev node for the FocalTech SYN_CONFIG 5/4 DT2W switch.
+    pub dt2w_input_path: PathBuf,
+
     /// Enable AOD (Always On Display)
     pub enable_aod: bool,
 
@@ -271,6 +274,7 @@ impl Default for TouchConfig {
             xiaomi_touch_path: PathBuf::from("/dev/xiaomi-touch"),
             tp_gesture_path: PathBuf::from("/proc/tp_gesture"),
             touchscreen_path: PathBuf::from("/dev/input/touchscreen0"),
+            dt2w_input_path: PathBuf::from("/dev/input/event3"),
             enable_aod: true,
             enable_dt2w: true,
             enable_gestures: true,
@@ -414,6 +418,7 @@ mod tests {
         let config = TouchConfig::default();
 
         assert_eq!(config.tp_gesture_path, PathBuf::from("/proc/tp_gesture"));
+        assert_eq!(config.dt2w_input_path, PathBuf::from("/dev/input/event3"));
         assert!(config.enable_aod);
         assert!(config.enable_dt2w);
         assert!(config.enable_gestures);

@@ -2,9 +2,44 @@
 
 #include "oplus_touch/common.hpp"
 
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <linux/input.h>
 #include <sstream>
+#include <unistd.h>
 
 namespace oplus::touch {
+
+bool set_input_dt2w(const std::string& path, bool enable) {
+    const int fd = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        log_message(LogLevel::Debug,
+                    "Cannot open DT2W input " + path + ": " + std::strerror(errno));
+        return false;
+    }
+    struct input_event event{};
+    event.type = EV_SYN;
+    event.code = SYN_CONFIG;
+    event.value = enable ? 5 : 4;
+    ssize_t count;
+    do {
+        count = write(fd, &event, sizeof(event));
+    } while (count < 0 && errno == EINTR);
+    const int error = errno;
+    close(fd);
+    if (count != static_cast<ssize_t>(sizeof(event))) {
+        log_message(LogLevel::Debug,
+                    "Cannot write DT2W input " + path + ": " +
+                        (count < 0 ? std::strerror(error) : "short input_event write"));
+        return false;
+    }
+    log_message(LogLevel::Info,
+                std::string("DT2W ") + (enable ? "enabled" : "disabled") +
+                    " through " + path + " (EV_SYN/SYN_CONFIG " +
+                    std::to_string(event.value) + ")");
+    return true;
+}
 
 std::optional<std::string> discover_input_device(const std::vector<std::string>& keywords) {
     auto table = read_file("/proc/bus/input/devices");

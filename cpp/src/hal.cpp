@@ -1,6 +1,7 @@
 #include "oplus_touch/hal.hpp"
 
 #include "oplus_touch/common.hpp"
+#include "oplus_touch/evdev.hpp"
 
 #include <utility>
 
@@ -75,6 +76,10 @@ bool TouchHal::start_all() {
         log_message(LogLevel::Warn,
                     "xiaomi-touch DT2W setup skipped or rejected");
     }
+    if (!set_input_dt2w(config_.dt2w_input_path,
+                        config_.enable_dt2w && config_.gestures.double_tap.enabled)) {
+        log_message(LogLevel::Warn, "evdev DT2W setup skipped or rejected");
+    }
     if (!xiaomi_touch_->enable_fod(true)) {
         log_message(LogLevel::Debug,
                     "xiaomi-touch FOD setup skipped or rejected");
@@ -119,6 +124,7 @@ void TouchHal::stop_all() {
     if (!procfs_->disable_dt2w()) {
         log_message(LogLevel::Debug, "Could not disarm tp_gesture");
     }
+    (void)set_input_dt2w(config_.dt2w_input_path, false);
 
     log_message(LogLevel::Info, "All touch services stopped");
 }
@@ -200,7 +206,8 @@ bool TouchHal::set_dt2w(bool enable) {
     const bool touch_success = xiaomi_touch_->enable_dt2w(enable);
     const bool procfs_success =
         enable ? procfs_->enable_dt2w() : procfs_->disable_dt2w();
-    return touch_success || procfs_success;
+    const bool input_success = set_input_dt2w(config_.dt2w_input_path, enable);
+    return touch_success || procfs_success || input_success;
 }
 
 bool TouchHal::set_aod(bool enable) {

@@ -24,7 +24,8 @@ only as an ABI reference; no other device kernel tree is touched.
 
 ## Features
 
-- Arms kernel DT2W through the boolean `/proc/tp_gesture` interface.
+- Arms kernel DT2W through `/proc/tp_gesture` and the FocalTech evdev
+  `SYN_CONFIG` switch (`sendevent /dev/input/event3 0 1 5`).
 - Uses the `/dev/xiaomi-touch` `_IO('T', command)` misc ABI when present.
 - Wakes screen-off gestures through `/system/bin/cmd power wakeup`, matching
   the working raise-to-wake injection instead of relying on a raw
@@ -480,10 +481,30 @@ device and is debounced to avoid duplicate previews.
 
 DT2W is armed directly from `enable_dt2w` and
 `gestures.double_tap.enabled`; the daemon does not depend on an OPlus
-SettingsProvider key. At startup it programs xiaomi-touch and writes the
-boolean `/proc/tp_gesture` node to `1`. Setting `enable_dt2w` to `false`
-in the compiled-in defaults removes the double-tap gesture and disarms the
-proc node.
+SettingsProvider key. At startup it programs xiaomi-touch, writes the
+boolean `/proc/tp_gesture` node to `1`, and sends one native Linux
+`input_event` to `/dev/input/event3`: `EV_SYN` (0), `SYN_CONFIG` (1), value
+`5`. This last write is equivalent to:
+
+```sh
+sendevent /dev/input/event3 0 1 5
+```
+
+The HAL writes the event directly, so it does not need to spawn `sendevent`
+or a shell. The compiled-in `dt2w_input_path` defaults to `/dev/input/event3`
+in both Rust and C++; change it in `src/config.rs` or
+`cpp/include/oplus_touch/config.hpp` if the target kernel numbers its
+touchscreen differently. This path is independent of the discovered
+touchscreen reader. The existing `input_device:chr_file rw_file_perms`
+SELinux rule and init `input` group cover the write.
+
+Runtime `set_dt2w` calls attempt all three backends independently and succeed
+when any accepts the requested state. Missing or inaccessible nodes do not
+prevent the other backends from being attempted. Disabling DT2W or stopping
+the HAL sends `EV_SYN/SYN_CONFIG` value `4`, equivalent to
+`sendevent /dev/input/event3 0 1 4`. Setting `enable_dt2w` to `false` in the
+compiled-in defaults also removes the double-tap gesture; startup sends
+value `4` when either DT2W or the double-tap gesture is disabled.
 
 The previous live Settings/XML selector was removed because ports expose
 different or missing gesture keys, and an unmatched key silently forced DT2W
