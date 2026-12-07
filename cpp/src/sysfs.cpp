@@ -163,7 +163,6 @@ bool SysfsManager::exists(const std::string& name) const {
 
 void SysfsManager::initialize() {
     set_touch_mode("normal");
-    write_bool("dt2w_enable", true);
     write_bool("gesture_enable", true);
     set_report_rate(60);
     write_bool("fod_enable", true);

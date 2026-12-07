@@ -27,18 +27,37 @@ The daemon is one executable with long-lived workers:
   through `/system/bin/cmd settings`.
 - `panel_feature.cpp` registers the stable AIDL
   `IDisplayPanelFeature` service through `libbinder_ndk.so`.
-- `raise_to_wake.cpp` subscribes to the Android
-  `xiaomi.sensor.pickup` sensor through `libandroid.so`.
+- `raise_to_wake.cpp` discovers pickup sensors through `libandroid.so`, keeping
+  the configured/Xiaomi sensor first and falling back to the MediaTek
+  `xiaomi pick up sensor` string type or Android pickup gesture (type `25`).
+  Automatic MediaTek/Android fallbacks prefer wake-up sensors. The queue
+  re-arms one-shot sensors after delivery. Valid pickup events consume and
+  disable special-trigger sensors before the next arm cycle, matching the
+  working Qualcomm helper. Successful transitions happen immediately; only
+  failed operations wait five seconds before retrying.
 - `xiaomi_touch.cpp`, `procfs.cpp`, `sysfs.cpp`, `evdev.cpp`, and
   `uinput.cpp` contain the kernel and input ABIs.
 
 No runtime configuration file is used. Defaults are compiled from
 `include/oplus_touch/config.hpp`.
 
-DT2W also uses the FocalTech evdev switch: the HAL writes the equivalent of
+`dt2w_settings.cpp` reads the current user's secure settings before gestures
+start and every two seconds. `oplus_customize_gesture_double_touch_on` takes
+priority over the legacy `oplus_customize_gesture_double_touch`, with
+`disable_gestures=1` overriding both. Missing keys keep the compiled default;
+invalid or failed reads keep the current state. `oplus_screen_off_gesture_state`
+and `oplus_customize_gesture_double_touch_off` are probed for diagnostics,
+without assuming bitmask or inverted-switch semantics. No settings are written.
+
+NVT uses `/sys/touchscreen/double_tap` directly (`dt2w_sysfs_path`, `1`/`0`);
+it does not need `/proc/tp_gesture`. Missing nodes are not created. DT2W also
+uses the FocalTech evdev switch: the HAL writes the equivalent of
 `sendevent /dev/input/event3 0 1 5` when enabling and `0 1 4` when disabling
 or stopping. The device node is the compiled-in `dt2w_input_path`; the
-Xiaomi touch and `/proc/tp_gesture` backends remain independent fallbacks.
+Xiaomi touch, NVT, compatibility sysfs, and `/proc/tp_gesture` backends are
+attempted independently. The software event gate follows the same setting.
+Shared procfs stays armed for other enabled gestures; shutdown stops the
+monitor before disabling backends. A complete backend failure is retried.
 
 ## Requirements
 
@@ -201,7 +220,7 @@ setprop vendor.touch.hal.enable 0
 Host logic tests:
 
 ```bash
-./build/cpp/host/oplus_touch_cpp_tests
+ctest --test-dir build/cpp/host --output-on-failure
 ./build/cpp/host/bin/vendor.oplus.hardware.touch-V2-service --test
 ```
 
@@ -211,6 +230,21 @@ On-device sensor probe:
 su -c '/vendor/bin/vendor.oplus.hardware.touch-V2-service \
   --diagnose-sensors --sensor-seconds 30'
 ```
+
+The probe uses the daemon's sensor selection rules, prints each sensor's
+reporting mode, and re-arms one-shot sensors so repeated lifts can be checked.
+Only events with the selected sensor's type and handle are accepted. The
+daemon wakes for finite pickup value `1.0` while off/dozing. Recognized Xiaomi
+vendor sensors also stay available while on: a value `1.0` followed by `2.0`
+can request sleep. Initial or repeated `2.0` cannot sleep the device. Both
+actions share `oplus_customize_gesture_wake_up_arouse`; there is no new toggle.
+Standard Android pickup sensors never request sleep, and vendor lowering
+requires the hardware to actually emit both states. One-shot triggers skip the startup state grace period; special-trigger
+sensors retain that grace period to suppress their initial state report.
+Wake requests use `/system/bin/cmd power wakeup 0`, matching the working
+Qualcomm helper's command. Sleep uses `cmd power sleep` and falls back to
+Linux `KEY_SLEEP`, never a power-state toggle. The diagnostic probe only
+prints events and does not send either power command.
 
 Use the repository-root `tools/capture-aod-dt2w-logs.sh` for AOD, DT2W,
 preview, brightness, and raise-to-wake captures.

@@ -14,7 +14,8 @@ void release_wake_lock(const std::string& name) {
 }
 
 bool request_power_wakeup(std::string* error) {
-    CommandResult result = run_command({"/system/bin/cmd", "power", "wakeup"}, false, true);
+    CommandResult result =
+        run_command({"/system/bin/cmd", "power", "wakeup", "0"}, false, true);
     if (result.started && result.exit_code == 0) {
         return true;
     }
@@ -23,6 +24,23 @@ bool request_power_wakeup(std::string* error) {
             *error = "cmd power wakeup could not start: " + result.error;
         } else {
             *error = "cmd power wakeup exited with " + std::to_string(result.exit_code) +
+                     (result.error.empty() ? "" : ": " + result.error);
+        }
+    }
+    return false;
+}
+
+bool request_power_sleep(std::string* error) {
+    CommandResult result =
+        run_command({"/system/bin/cmd", "power", "sleep"}, false, true);
+    if (result.started && result.exit_code == 0) {
+        return true;
+    }
+    if (error != nullptr) {
+        if (!result.started) {
+            *error = "cmd power sleep could not start: " + result.error;
+        } else {
+            *error = "cmd power sleep exited with " + std::to_string(result.exit_code) +
                      (result.error.empty() ? "" : ": " + result.error);
         }
     }

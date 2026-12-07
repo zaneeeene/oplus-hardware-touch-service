@@ -1,9 +1,11 @@
 #include "oplus_touch/hal.hpp"
 
 #include "oplus_touch/common.hpp"
+#include "oplus_touch/dt2w_settings.hpp"
 #include "oplus_touch/evdev.hpp"
 
 #include <utility>
+#include <chrono>
 
 namespace oplus::touch {
 
@@ -15,7 +17,8 @@ TouchHal::TouchHal(TouchConfig config)
       procfs_(std::make_shared<ProcfsTouch>(config_.tp_gesture_path,
                                             "/proc/xiaomi-touch")),
       dt2w_enabled_(
-          std::make_shared<std::atomic_bool>(config_.enable_dt2w)) {
+          std::make_shared<std::atomic_bool>(config_.enable_dt2w &&
+                                             config_.gestures.double_tap.enabled)) {
     log_message(LogLevel::Info,
                 "Initializing Touch HAL for topaz (Redmi Note 12 4G)");
     sysfs_->initialize();
@@ -45,6 +48,9 @@ bool TouchHal::start_all() {
 
     log_message(LogLevel::Info, "Starting all touch services");
 
+    // Read Settings before a gesture thread can arm DT2W or deliver a wake.
+    refresh_dt2w_setting(true);
+
     // Gestures are installed first so the AOD manager can consume the same
     // double-tap stream for music/activity expansion.
     if (config_.enable_gestures || config_.enable_dt2w) {
@@ -72,14 +78,6 @@ bool TouchHal::start_all() {
         log_message(LogLevel::Warn,
                     "xiaomi-touch AOD setup skipped or rejected");
     }
-    if (!xiaomi_touch_->enable_dt2w(config_.enable_dt2w)) {
-        log_message(LogLevel::Warn,
-                    "xiaomi-touch DT2W setup skipped or rejected");
-    }
-    if (!set_input_dt2w(config_.dt2w_input_path,
-                        config_.enable_dt2w && config_.gestures.double_tap.enabled)) {
-        log_message(LogLevel::Warn, "evdev DT2W setup skipped or rejected");
-    }
     if (!xiaomi_touch_->enable_fod(true)) {
         log_message(LogLevel::Debug,
                     "xiaomi-touch FOD setup skipped or rejected");
@@ -88,6 +86,8 @@ bool TouchHal::start_all() {
         log_message(LogLevel::Debug,
                     "xiaomi-touch report-rate setup skipped or rejected");
     }
+
+    settings_thread_ = std::thread(&TouchHal::monitor_dt2w_settings, this);
 
     log_message(LogLevel::Info, "All touch services started");
     return true;
@@ -99,6 +99,10 @@ void TouchHal::stop_all() {
     }
 
     log_message(LogLevel::Info, "Stopping all touch services");
+    settings_wait_.notify_all();
+    if (settings_thread_.joinable()) {
+        settings_thread_.join();
+    }
 
     std::shared_ptr<RaiseToWakeManager> raise_to_wake;
     std::shared_ptr<AodManager> aod;
@@ -120,17 +124,23 @@ void TouchHal::stop_all() {
         gesture->set_event_callback({});
         gesture->stop();
     }
-    (void)xiaomi_touch_->enable_dt2w(false);
-    if (!procfs_->disable_dt2w()) {
-        log_message(LogLevel::Debug, "Could not disarm tp_gesture");
-    }
-    (void)set_input_dt2w(config_.dt2w_input_path, false);
+    (void)set_dt2w(false);
 
     log_message(LogLevel::Info, "All touch services stopped");
 }
 
 bool TouchHal::start_gestures() {
     GestureConfig gestures = config_.gestures;
+    if (!config_.enable_gestures) {
+        gestures.single_tap.enabled = false;
+        gestures.swipe_up.enabled = false;
+        gestures.swipe_down.enabled = false;
+        gestures.swipe_left.enabled = false;
+        gestures.swipe_right.enabled = false;
+        for (auto& entry : gestures.custom) {
+            entry.enabled = false;
+        }
+    }
     if (!config_.enable_dt2w) {
         gestures.double_tap.enabled = false;
     }
@@ -202,12 +212,103 @@ AodState TouchHal::aod_state() const {
 }
 
 bool TouchHal::set_dt2w(bool enable) {
+    std::lock_guard<std::mutex> lock(dt2w_mutex_);
+    enable = enable && config_.enable_dt2w && config_.gestures.double_tap.enabled;
     dt2w_enabled_->store(enable, std::memory_order_release);
     const bool touch_success = xiaomi_touch_->enable_dt2w(enable);
-    const bool procfs_success =
-        enable ? procfs_->enable_dt2w() : procfs_->disable_dt2w();
+    // tp_gesture is a shared boolean switch. Keep single-tap/swipe detection
+    // armed while suppressing DT2W in the dedicated nodes and software gate.
+    const bool keep_gestures = running_.load(std::memory_order_acquire) &&
+                               other_kernel_gestures_enabled();
+    const bool procfs_success = (enable || keep_gestures)
+                                    ? procfs_->enable_dt2w()
+                                    : procfs_->disable_dt2w();
     const bool input_success = set_input_dt2w(config_.dt2w_input_path, enable);
-    return touch_success || procfs_success || input_success;
+    const bool sysfs_success = write_dt2w_sysfs(config_.dt2w_sysfs_path, enable);
+    const bool compatibility_success =
+        sysfs_->exists("dt2w_enable") && sysfs_->write_bool("dt2w_enable", enable);
+    const bool success = touch_success || procfs_success || input_success ||
+                         sysfs_success || compatibility_success;
+    dt2w_apply_pending_.store(!success, std::memory_order_release);
+    return success;
+}
+
+bool TouchHal::other_kernel_gestures_enabled() const {
+    if (!config_.enable_gestures) {
+        return false;
+    }
+    const auto& gestures = config_.gestures;
+    if (gestures.single_tap.enabled || gestures.swipe_up.enabled ||
+        gestures.swipe_down.enabled || gestures.swipe_left.enabled ||
+        gestures.swipe_right.enabled) {
+        return true;
+    }
+    for (const auto& entry : gestures.custom) {
+        if (entry.enabled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void TouchHal::refresh_dt2w_setting(bool initialize) {
+    const auto snapshot = read_dt2w_settings();
+    const bool compiled_default =
+        config_.enable_dt2w && config_.gestures.double_tap.enabled;
+    if (!snapshot) {
+        if (initialize || dt2w_apply_pending_.load(std::memory_order_acquire)) {
+            // Retry delayed kernel nodes without inventing a new Settings
+            // decision when the framework snapshot itself is unavailable.
+            (void)set_dt2w(initialize ? compiled_default
+                                     : dt2w_enabled_->load(std::memory_order_acquire));
+        }
+        log_message(LogLevel::Debug,
+                    "DT2W Settings snapshot unavailable; keeping current state");
+        return;
+    }
+    const auto requested = resolve_dt2w_setting(*snapshot);
+    const bool enabled = requested.value_or(compiled_default) && compiled_default;
+    const std::string source = snapshot->gestures_disabled.value_or(false)
+                                   ? "disable_gestures"
+                                   : (snapshot->modern ? "double_touch_on"
+                                                       : (snapshot->legacy ? "double_touch"
+                                                                           : "compiled default"));
+    const std::string signature =
+        source + ":" + (enabled ? "1" : "0") + ":" +
+        snapshot->double_touch_off.value_or("null") + ":" +
+        snapshot->screen_off_gesture_state.value_or("null");
+    if (initialize || dt2w_enabled_->load(std::memory_order_acquire) != enabled ||
+        dt2w_apply_pending_.load(std::memory_order_acquire)) {
+        (void)set_dt2w(enabled);
+    }
+    if (signature != dt2w_setting_signature_) {
+        dt2w_setting_signature_ = signature;
+        log_message(LogLevel::Info,
+                    "DT2W " + std::string(enabled ? "enabled" : "disabled") +
+                        " by " + source);
+        log_message(LogLevel::Debug,
+                    "DT2W observed double_touch_off=" +
+                        snapshot->double_touch_off.value_or("null") +
+                        " oplus_screen_off_gesture_state=" +
+                        snapshot->screen_off_gesture_state.value_or("null") +
+                        " (diagnostic only)");
+    }
+}
+
+void TouchHal::monitor_dt2w_settings() {
+    std::unique_lock<std::mutex> lock(settings_wait_mutex_);
+    while (running_.load(std::memory_order_acquire)) {
+        if (settings_wait_.wait_for(lock, std::chrono::seconds(2), [this] {
+                return !running_.load(std::memory_order_acquire);
+            })) {
+            break;
+        }
+        lock.unlock();
+        if (running_.load(std::memory_order_acquire)) {
+            refresh_dt2w_setting();
+        }
+        lock.lock();
+    }
 }
 
 bool TouchHal::set_aod(bool enable) {
@@ -269,6 +370,10 @@ bool TouchHal::set_report_rate(uint32_t rate) {
 }
 
 bool TouchHal::handle_kernel_gesture(uint8_t gesture_id) {
+    if (gesture_id == gesture_ids::DoubleTap &&
+        !dt2w_enabled_->load(std::memory_order_acquire)) {
+        return false;
+    }
     std::shared_ptr<GestureHandler> gesture;
     {
         std::lock_guard<std::mutex> lock(components_mutex_);

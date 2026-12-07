@@ -150,8 +150,7 @@ impl SysfsManager {
         // Enable touch mode
         self.write_string("touch_mode", "normal").await.ok();
 
-        // Enable DT2W
-        self.write_bool("dt2w_enable", true).await.ok();
+        // DT2W is owned by TouchHal so Settings is checked before enabling it.
 
         // Enable gestures
         self.write_bool("gesture_enable", true).await.ok();

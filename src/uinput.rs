@@ -9,6 +9,7 @@ const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const SYN_REPORT: u16 = 0x00;
 const KEY_WAKEUP: u16 = 143;
+const KEY_SLEEP: u16 = 142;
 /// Linux KEY_F4. Android maps this to KEYCODE_F4 (134), which is the
 /// screen-off gesture dispatch key used by OPlus SystemUI.
 const KEY_F4: u16 = 62;
@@ -55,6 +56,7 @@ impl WakeInjector {
 
         set_bit(fd.as_raw_fd(), UI_SET_EVBIT, EV_KEY)?;
         set_bit(fd.as_raw_fd(), UI_SET_KEYBIT, KEY_WAKEUP)?;
+        set_bit(fd.as_raw_fd(), UI_SET_KEYBIT, KEY_SLEEP)?;
         set_bit(fd.as_raw_fd(), UI_SET_KEYBIT, KEY_F4)?;
 
         let mut dev: UInputUserDev = unsafe { std::mem::zeroed() };
@@ -80,6 +82,11 @@ impl WakeInjector {
     /// Inject Linux KEY_WAKEUP. Android maps this to KEYCODE_WAKEUP.
     pub fn emit_wake(&self) -> TouchResult<()> {
         self.emit_key(KEY_WAKEUP)
+    }
+
+    /// A sleep-only key cannot accidentally wake an already sleeping device.
+    pub fn emit_sleep(&self) -> TouchResult<()> {
+        self.emit_key(KEY_SLEEP)
     }
 
     /// Inject Linux KEY_F4 (Android keycode 134) for OPlus AOD dispatch.

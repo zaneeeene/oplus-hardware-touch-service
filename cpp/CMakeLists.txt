@@ -32,6 +32,7 @@ set(OPLUS_TOUCH_CORE_SOURCES
     src/common.cpp
     src/config.cpp
     src/doze.cpp
+    src/dt2w_settings.cpp
     src/evdev.cpp
     src/gesture.cpp
     src/hal.cpp
@@ -83,6 +84,9 @@ if(OPLUS_TOUCH_BUILD_TESTS AND NOT OPLUS_TOUCH_ANDROID)
     add_executable(oplus_touch_cpp_tests tests/test_logic.cpp)
     target_link_libraries(oplus_touch_cpp_tests PRIVATE oplus_touch_core)
     add_test(NAME oplus_touch_cpp_logic COMMAND oplus_touch_cpp_tests)
+    add_executable(oplus_touch_dt2w_tests tests/test_dt2w.cpp)
+    target_link_libraries(oplus_touch_dt2w_tests PRIVATE oplus_touch_core)
+    add_test(NAME oplus_touch_dt2w_settings COMMAND oplus_touch_dt2w_tests)
 endif()
 
 install(TARGETS oplus_hardware_touch_service

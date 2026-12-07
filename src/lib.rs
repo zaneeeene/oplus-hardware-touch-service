@@ -6,6 +6,7 @@ pub mod aod;
 pub mod aod_defaults;
 pub mod config;
 pub mod doze;
+pub mod dt2w_settings;
 pub mod error;
 pub mod evdev;
 pub mod gesture;

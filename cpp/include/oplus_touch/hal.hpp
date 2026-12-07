@@ -9,8 +9,10 @@
 #include "oplus_touch/xiaomi_touch.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 namespace oplus::touch {
 
@@ -47,6 +49,9 @@ class TouchHal {
     bool start_aod();
     bool start_raise_to_wake();
     void handle_gesture_event(const GestureEvent& event);
+    void refresh_dt2w_setting(bool initialize = false);
+    void monitor_dt2w_settings();
+    bool other_kernel_gestures_enabled() const;
 
     TouchConfig config_;
     std::shared_ptr<XiaomiTouch> xiaomi_touch_;
@@ -60,6 +65,12 @@ class TouchHal {
     AodGestureHandler aod_gesture_handler_;
     std::shared_ptr<std::atomic_bool> dt2w_enabled_;
     std::atomic_bool running_{false};
+    std::atomic_bool dt2w_apply_pending_{false};
+    std::mutex dt2w_mutex_;
+    std::mutex settings_wait_mutex_;
+    std::condition_variable settings_wait_;
+    std::thread settings_thread_;
+    std::string dt2w_setting_signature_;
 };
 
 }  // namespace oplus::touch

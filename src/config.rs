@@ -19,6 +19,9 @@ pub struct TouchConfig {
     /// Evdev node for the FocalTech SYN_CONFIG 5/4 DT2W switch.
     pub dt2w_input_path: PathBuf,
 
+    /// Dedicated Novatek/NVT double-tap switch, when exposed by the kernel.
+    pub dt2w_sysfs_path: PathBuf,
+
     /// Enable AOD (Always On Display)
     pub enable_aod: bool,
 
@@ -101,7 +104,8 @@ pub struct GestureEntry {
 pub struct RaiseToWakeConfig {
     pub enabled: bool,
 
-    /// Android sensor string type used by the Xiaomi sensor hub.
+    /// Preferred sensor string type. Discovery also recognizes MediaTek's
+    /// Xiaomi pickup alias and the standard Android pick-up gesture.
     pub sensor_type: String,
 
     /// Sensor-manager package identity used by the working OPlus binary.
@@ -273,6 +277,7 @@ impl Default for TouchConfig {
         Self {
             xiaomi_touch_path: PathBuf::from("/dev/xiaomi-touch"),
             tp_gesture_path: PathBuf::from("/proc/tp_gesture"),
+            dt2w_sysfs_path: PathBuf::from("/sys/touchscreen/double_tap"),
             touchscreen_path: PathBuf::from("/dev/input/touchscreen0"),
             dt2w_input_path: PathBuf::from("/dev/input/event3"),
             enable_aod: true,

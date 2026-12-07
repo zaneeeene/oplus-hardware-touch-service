@@ -18,6 +18,7 @@ constexpr uint16_t kEvSyn = 0x00;
 constexpr uint16_t kEvKey = 0x01;
 constexpr uint16_t kSynReport = 0x00;
 constexpr uint16_t kKeyWakeup = 143;
+constexpr uint16_t kKeySleep = 142;
 constexpr uint16_t kKeyF4 = 62;
 
 bool set_bit(int fd, unsigned long request, uint16_t bit) {
@@ -62,7 +63,7 @@ WakeInjector WakeInjector::open(const std::string& name) {
     }
 
     if (!set_bit(fd, UI_SET_EVBIT, kEvKey) || !set_bit(fd, UI_SET_KEYBIT, kKeyWakeup) ||
-        !set_bit(fd, UI_SET_KEYBIT, kKeyF4)) {
+        !set_bit(fd, UI_SET_KEYBIT, kKeySleep) || !set_bit(fd, UI_SET_KEYBIT, kKeyF4)) {
         close(fd);
         return WakeInjector();
     }
@@ -128,6 +129,10 @@ bool WakeInjector::emit_key(uint16_t code) const {
 
 bool WakeInjector::emit_wake() const {
     return emit_key(kKeyWakeup);
+}
+
+bool WakeInjector::emit_sleep() const {
+    return emit_key(kKeySleep);
 }
 
 bool WakeInjector::emit_aod_preview() const {

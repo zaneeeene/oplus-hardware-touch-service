@@ -24,10 +24,11 @@ only as an ABI reference; no other device kernel tree is touched.
 
 ## Features
 
-- Arms kernel DT2W through `/proc/tp_gesture` and the FocalTech evdev
-  `SYN_CONFIG` switch (`sendevent /dev/input/event3 0 1 5`).
+- Arms kernel DT2W through NVT `/sys/touchscreen/double_tap`,
+  `/proc/tp_gesture`, and the FocalTech evdev `SYN_CONFIG` switch, following
+  available Oplus DT2W settings.
 - Uses the `/dev/xiaomi-touch` `_IO('T', command)` misc ABI when present.
-- Wakes screen-off gestures through `/system/bin/cmd power wakeup`, matching
+- Wakes screen-off gestures through `/system/bin/cmd power wakeup 0`, matching
   the working raise-to-wake injection instead of relying on a raw
   `KEY_WAKEUP`. The request is checked after 250 ms and retried once if the
   panel is still off/dozing; uinput remains a command-failure fallback.
@@ -54,10 +55,13 @@ only as an ABI reference; no other device kernel tree is touched.
   re-applies the every-boot AOD media capability flag. The current one-time
   marker is `oplus_touch_hal_aod_defaults_v3`; older builds with a stale marker
   automatically apply the corrected profile once.
-- Implements raise-to-wake through Android sensor HAL type
-  `xiaomi.sensor.pickup`, matching the working
-  `oplus-hardware-raise2wake` binary. It uses `/system/bin/cmd power wakeup`
-  with a uinput fallback and does not read an accelerometer evdev node.
+- Discovers Qualcomm/Xiaomi and MediaTek pickup sensors through Android's
+  sensor manager, including the standard Android pick-up gesture. It follows
+  the reference `oplus-hardware-raise2wake` activation cycle and uses
+  `/system/bin/cmd power wakeup 0` with a uinput fallback.
+- Uses the same raise-to-wake switch for put-down-to-sleep on supported
+  Qualcomm/MediaTek Xiaomi vendor sensors that report pickup/lowering states.
+  The standard Android pickup fallback remains wake-only.
 
 ## Build outputs
 
@@ -479,37 +483,43 @@ device and is debounced to avoid duplicate previews.
 
 ### DT2W arming
 
-DT2W is armed directly from `enable_dt2w` and
-`gestures.double_tap.enabled`; the daemon does not depend on an OPlus
-SettingsProvider key. At startup it programs xiaomi-touch, writes the
-boolean `/proc/tp_gesture` node to `1`, and sends one native Linux
-`input_event` to `/dev/input/event3`: `EV_SYN` (0), `SYN_CONFIG` (1), value
-`5`. This last write is equivalent to:
+The compiled `enable_dt2w` and `gestures.double_tap.enabled` flags permit
+DT2W. Before gesture startup, then every two seconds, the HAL reads the
+current Android user's secure SettingsProvider table. An explicit
+`oplus_customize_gesture_double_touch_on` value takes priority; if absent,
+`oplus_customize_gesture_double_touch` is used. `disable_gestures=1`
+overrides both. Missing keys retain the compiled default; failed, malformed,
+or timed-out reads preserve the current state. The HAL never writes them.
+This priority follows the
+[ColorOS DT2W bridge](https://github.com/YuKongA/ColorOS-AVD/blob/main/native/double_tap_wake/DoubleTapWake.java).
 
-```sh
-sendevent /dev/input/event3 0 1 5
-```
+The reader also probes `oplus_screen_off_gesture_state` and
+`oplus_customize_gesture_double_touch_off` for debug diagnostics. Neither has
+a verified universal DT2W meaning: the former is not assumed to be a
+double-tap bitmask, and the latter is not an inverted wake switch.
 
-The HAL writes the event directly, so it does not need to spawn `sendevent`
-or a shell. The compiled-in `dt2w_input_path` defaults to `/dev/input/event3`
-in both Rust and C++; change it in `src/config.rs` or
-`cpp/include/oplus_touch/config.hpp` if the target kernel numbers its
-touchscreen differently. This path is independent of the discovered
-touchscreen reader. The existing `input_device:chr_file rw_file_perms`
-SELinux rule and init `input` group cover the write.
+At startup and when the setting changes, independent backends are attempted:
 
-Runtime `set_dt2w` calls attempt all three backends independently and succeed
-when any accepts the requested state. Missing or inaccessible nodes do not
-prevent the other backends from being attempted. Disabling DT2W or stopping
-the HAL sends `EV_SYN/SYN_CONFIG` value `4`, equivalent to
-`sendevent /dev/input/event3 0 1 4`. Setting `enable_dt2w` to `false` in the
-compiled-in defaults also removes the double-tap gesture; startup sends
-value `4` when either DT2W or the double-tap gesture is disabled.
+- `/dev/xiaomi-touch` DT2W ioctl;
+- NVT `/sys/touchscreen/double_tap`, written as `1` or `0` when present;
+- the configured compatibility DT2W sysfs node, when present;
+- the boolean `/proc/tp_gesture` engine;
+- the FocalTech evdev `EV_SYN/SYN_CONFIG` switch, value `5` to enable or `4`
+  to disable (equivalent to `sendevent /dev/input/event3 0 1 5` / `0 1 4`).
 
-The previous live Settings/XML selector was removed because ports expose
-different or missing gesture keys, and an unmatched key silently forced DT2W
-off even when the gesture itself was enabled. The current HAL does not read
-any Settings/XML DT2W key.
+NVT does not require `/proc/tp_gesture`. Its dedicated path is compiled as
+`dt2w_sysfs_path`; the FocalTech path is `dt2w_input_path`. Change them in
+`src/config.rs` or `cpp/include/oplus_touch/config.hpp` for another kernel.
+Missing sysfs/input nodes are never created as ordinary files. Runtime
+`set_dt2w` succeeds when any backend accepts the state, and the monitor
+retries a complete backend failure. The target ROM must grant access under
+each node's actual SELinux label.
+
+Turning DT2W off updates the dedicated switches and software event gate. A
+shared `tp_gesture` engine stays armed when other configured gestures need
+it, preserving single-tap and swipe support. Shutdown stops the Settings
+monitor before disabling the backends. Missing Oplus keys therefore do not
+silently disable DT2W on ports using different settings.
 
 ## AOD behavior
 
@@ -569,11 +579,69 @@ Raise-to-wake is enabled only when the OPlus setting is enabled:
 settings put secure oplus_customize_gesture_wake_up_arouse 1
 ```
 
-The daemon subscribes to `xiaomi.sensor.pickup`, arms the sensor while the
-screen is off/dozing, waits for the pickup state `1.0`, and requests wake with
-`/system/bin/cmd power wakeup`. A one-second wake lock is held only after a
-real sensor event so the AP cannot suspend before the wake request is
-delivered. The sensor queue is rebuilt after poll errors.
+The daemon enumerates Android sensors and selects a known pickup sensor in
+this order:
+
+| Match | Wake-up preference |
+| --- | --- |
+| Configured string type (`xiaomi.sensor.pickup` by default) | Configured preference; non-wakeup by default |
+| Xiaomi vendor type `33171036` (Qualcomm or MediaTek) | Configured preference |
+| MediaTek alias `xiaomi pick up sensor` | Wakeup first |
+| Android type `25` or `android.sensor.pick_up_gesture` | Wakeup first |
+
+If enumeration finds no match, discovery also tries the Xiaomi and Android
+numeric types through `ASensorManager_getDefaultSensorEx`. Missing sensors
+are retried while sensorservice starts. Names containing "pickup" alone do
+not qualify, and tilt, accelerometer, and general motion sensors are not used
+as pickup substitutes.
+
+The selected sensor is armed while the screen is off/dozing and the setting
+is enabled. Recognized Xiaomi vendor sensors are also monitored while the
+screen is on so they can report put-down. Both directions use the existing
+`oplus_customize_gesture_wake_up_arouse` switch; no separate toggle is needed.
+Only matched finite value `1.0` can request wake, and only while off/dozing.
+Vendor value `2.0` can request sleep only while on and after an observed
+pickup in the enabled session. Initial/repeated `2.0`, unknown screen state,
+and standard Android pickup-only sensors cannot request sleep. Turning off
+the switch or rebuilding the queue clears the pickup baseline.
+
+Wake uses `/system/bin/cmd power wakeup 0`, including the trailing reference
+argument. Sleep uses `/system/bin/cmd power sleep`, with a sleep-only Linux
+`KEY_SLEEP` fallback if that command fails. It never toggles `KEY_POWER`.
+After an accepted action, the daemon explicitly
+disables an active sensor and checks screen/setting state before rearming.
+Successful transitions have no five-second cooldown; only failed operations
+are delayed before retrying.
+
+Standard one-shot sensors (reporting mode `2`) automatically deactivate on
+delivery and are rearmed when screen/setting state still permits, including
+after rejected or debounced events. Their genuine trigger events bypass the
+initial-state grace period. Special-trigger sensors (mode `3`, including the
+MediaTek Xiaomi pickup sensor) remain armed until explicitly disabled; they
+retain the initial-state grace period. A one-second wake lock is held only
+after a real sensor event so the AP cannot suspend before the wake request is
+delivered. The sensor queue is rebuilt after poll errors. Actual lowering
+support depends on the vendor reporting both states; chip identity alone
+cannot supply a missing lowering event. See also
+[AOSPA's pickup/lowering implementation](https://github.com/AOSPA/android_packages_apps_ParanoidDoze/blob/uvite/src/co/aospa/doze/PickupSensor.java).
+
+The Qualcomm activation behavior was checked against the supplied
+`oplus-hardware-raise2wake` binary with SHA-256
+`7e7481142cae92079f82984e2b9f7467415e3bd38b3a3349130138a5e4e9c50d`.
+Standard pickup type/payload semantics follow the
+[Android sensor contract](https://android.googlesource.com/platform/hardware/interfaces/+/refs/heads/main/sensors/1.0/types.hal)
+and MediaTek's
+[pickup driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/evergo-r-oss/drivers/misc/mediatek/sensors-1.0/situation/pickup_gesture/pickup_gesture.c).
+
+Validation covers both gesture build variants and simulated sensor probes in
+Rust and C++: MediaTek vendor pickup, repeated Android one-shot delivery,
+default-only discovery, and rejection of unrelated tilt sensors. A live
+MT6833 probe discovered and enabled the wake-up `xiaomi pick up sensor`
+(type `33171036`, reporting mode `3`), but received no lift events during
+the short capture. End-to-end wake and put-down sleep still require device
+tests, including Qualcomm hardware. Additional tests cover NVT without
+procfs, Settings precedence/fallback, invalid snapshots, lowering sequences,
+and sleep-only input packets.
 
 To disable the setting again:
 
@@ -613,13 +681,14 @@ su -c '/vendor/bin/vendor.oplus.hardware.touch-V2-service \
 ```
 
 It prints every Android sensor with its name, string type, numeric type,
-handle, and wake-up flag, then subscribes to the selected pickup sensor for 30
+handle, wake-up flag, and reporting mode, then subscribes to the selected pickup sensor for 30
 seconds. Keep the screen off, leave the phone still, then lift it. The probe
 temporarily holds a wake lock so AP suspend cannot hide the event stream; the
-normal HAL arms only while the screen is off/dozing and does not hold a
-continuous lock. The HAL also falls back from the exact
-`xiaomi.sensor.pickup` string type to vendor type `33171036` and
-`ASensorManager_getDefaultSensorEx` for ported ROMs that rename the sensor.
+normal HAL also monitors capable vendor sensors while on and does not hold
+a continuous lock. The probe uses the same Qualcomm/MediaTek discovery as the
+daemon, rearms one-shot sensors so repeated lifts can be observed, and does
+not inject wake or sleep commands or change the Settings switch. Also put
+the phone down during the probe to check whether its sensor reports `2`.
 
 ## API 35+
 
@@ -681,8 +750,8 @@ device-behavior observations:
 - [oppo-source/android_kernel_oppo_sm6225](https://github.com/oppo-source/android_kernel_oppo_sm6225)
   for read-only SM6225-compatible touch and display interface references.
 - [kquieter-debug/dt2w_rust](https://github.com/kquieter-debug/dt2w_rust)
-  for investigating dynamic DT2W Settings/XML behavior. The live Settings
-  selector was later removed from this implementation.
+  for investigating dynamic DT2W Settings/XML behavior. The current reader
+  uses explicit modern/legacy keys and a compiled-default fallback.
 - The locally supplied `oplus-hardware-raise2wake` binary was used as a
   behavioral reference for pickup-sensor selection and Android power-wake
   injection. It is not redistributed in this repository.

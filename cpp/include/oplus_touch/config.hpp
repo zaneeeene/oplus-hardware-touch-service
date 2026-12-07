@@ -84,6 +84,8 @@ struct TouchConfig {
     std::string touchscreen_path = "/dev/input/touchscreen0";
     // FocalTech SYN_CONFIG 5/4 DT2W switch (sendevent ABI).
     std::string dt2w_input_path = "/dev/input/event3";
+    // Dedicated MediaTek/Xiaomi DT2W switch; optional on other kernels.
+    std::string dt2w_sysfs_path = "/sys/touchscreen/double_tap";
 
     bool enable_aod = true;
     bool enable_dt2w = true;

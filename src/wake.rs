@@ -27,16 +27,30 @@ pub fn release_wake_lock(name: &str) {
 /// This matches the proven `oplus-hardware-raise2wake` injection and avoids
 /// treating a driver-emitted `KEY_WAKEUP` as proof that Android resumed.
 pub fn request_power_wakeup() -> Result<(), String> {
+    request_power_command(&["power", "wakeup", "0"])
+}
+
+/// Request sleep explicitly; never toggle the device's current power state.
+pub fn request_power_sleep() -> Result<(), String> {
+    request_power_command(&["power", "sleep"])
+}
+
+fn request_power_command(arguments: &[&str]) -> Result<(), String> {
+    let description = format!("cmd {}", arguments.join(" "));
     let result = Command::new("/system/bin/cmd")
-        .args(["power", "wakeup"])
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::piped())
+        .output();
 
     match result {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("cmd power wakeup exited with {status}")),
-        Err(error) => Err(format!("cmd power wakeup failed: {error}")),
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!(
+            "{description} exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) => Err(format!("{description} failed: {error}")),
     }
 }

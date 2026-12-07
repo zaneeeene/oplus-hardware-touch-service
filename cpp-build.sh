@@ -152,7 +152,7 @@ HOST_BUILD="$BUILD_ROOT/host"
     -DOPLUS_TOUCH_BUILD_TESTS=ON \
     -DOPLUS_TOUCH_ANDROID=OFF
 "$CMAKE_BIN" --build "$HOST_BUILD" --parallel
-"$HOST_BUILD/oplus_touch_cpp_tests"
+ctest --test-dir "$HOST_BUILD" --output-on-failure
 "$HOST_BUILD/bin/$HAL_NAME" --test
 
 build_variant() {

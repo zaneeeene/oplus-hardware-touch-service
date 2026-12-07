@@ -263,7 +263,11 @@ impl GestureHandler {
         }
 
         if self.config.double_tap.enabled {
-            if let Err(error) = self.xiaomi_touch.enable_dt2w(true).await {
+            if let Err(error) = self
+                .xiaomi_touch
+                .enable_dt2w(self.dt2w_allowed.load(Ordering::Acquire))
+                .await
+            {
                 debug!("xiaomi-touch DT2W setup skipped: {error}");
             }
         }
@@ -307,6 +311,11 @@ impl GestureHandler {
         ];
         let mut mask = 0u64;
         for entry in entries {
+            if std::ptr::eq(entry, &self.config.double_tap)
+                && !self.dt2w_allowed.load(Ordering::Acquire)
+            {
+                continue;
+            }
             if entry.enabled && entry.gesture_id < 64 {
                 mask |= 1u64 << entry.gesture_id;
             }
@@ -508,6 +517,9 @@ impl GestureHandler {
     }
 
     async fn emit_gesture(&self, gesture_type: GestureType, x: i32, y: i32) -> TouchResult<()> {
+        if gesture_type == GestureType::DoubleTap && !self.dt2w_allowed.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let Some(entry) = self.entry_for(gesture_type) else {
             return Ok(());
         };
@@ -591,6 +603,14 @@ impl GestureHandler {
         let handler = self.clone();
         tokio::spawn(async move {
             for attempt in 1..=2 {
+                if gesture_type == GestureType::DoubleTap
+                    && !handler.dt2w_allowed.load(Ordering::Acquire)
+                {
+                    break;
+                }
+                if !*handler.running.lock().await {
+                    break;
+                }
                 if !screen_is_off_or_doze(ScreenState::read()) {
                     debug!("Wake gesture {gesture_type:?}: display became awake before attempt {attempt}");
                     break;

@@ -3,16 +3,20 @@
 #include "oplus_touch/evdev.hpp"
 #include "oplus_touch/gesture.hpp"
 #include "oplus_touch/panel_feature.hpp"
+#include "oplus_touch/pickup_sensor.hpp"
 #include "oplus_touch/procfs.hpp"
 #include "oplus_touch/screen_state.hpp"
+#include "oplus_touch/uinput.hpp"
 #include "oplus_touch/xiaomi_touch.hpp"
 
 #include <cstdint>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <linux/input.h>
+#include <limits>
 #include <string>
 #include <unistd.h>
 
@@ -236,6 +240,250 @@ void test_panel_feature() {
     CHECK(!panel_feature_value(999));
 }
 
+void test_pickup_sensors() {
+    using namespace oplus::touch;
+    using namespace oplus::touch::detail;
+    auto sensor = [](const std::string& string_type, int32_t type, bool wakeup) {
+        SensorDescriptor result;
+        result.name = "Pickup Gesture";
+        result.string_type = string_type;
+        result.type_code = type;
+        result.wakeup = wakeup;
+        return result;
+    };
+    RaiseToWakeConfig config;
+    std::vector<SensorDescriptor> sensors{
+        sensor("android.sensor.pick_up_gesture", 25, true),
+        sensor("xiaomi pick up sensor", 123456, true),
+        sensor("renamed.vendor.pickup", 33171036, true),
+        sensor("xiaomi.sensor.pickup", 33171036, true),
+        sensor("xiaomi.sensor.pickup", 33171036, false),
+    };
+    CHECK(select_pickup_sensor_index(sensors, config) == 4);
+    config.prefer_wakeup_sensor = true;
+    CHECK(select_pickup_sensor_index(sensors, config) == 3);
+
+    // The proven Xiaomi path stays ahead of automatic fallbacks.
+    sensors.resize(3);
+    CHECK(select_pickup_sensor_index(sensors, config) == 2);
+    config.prefer_wakeup_sensor = false;
+    sensors.push_back(sensor("renamed.vendor.pickup", 33171036, false));
+    CHECK(select_pickup_sensor_index(sensors, config) == 3);
+
+    // MediaTek and standard Android fallbacks favor wake-up delivery even
+    // when the original Xiaomi configuration prefers its non-wake-up sensor.
+    sensors = {sensor("xiaomi pick up sensor", 123456, false),
+               sensor("xiaomi pick up sensor", 123456, true),
+               sensor("android.sensor.pick_up_gesture", 25, true)};
+    CHECK(select_pickup_sensor_index(sensors, config) == 1);
+    sensors = {sensor("renamed", 25, false),
+               sensor("android.sensor.pick_up_gesture", 123456, true)};
+    CHECK(select_pickup_sensor_index(sensors, config) == 1);
+    sensors.resize(1);
+    CHECK(select_pickup_sensor_index(sensors, config) == 0);
+
+    config.sensor_type = "custom.pickup";
+    sensors.push_back(sensor("custom.pickup", 654321, false));
+    CHECK(select_pickup_sensor_index(sensors, config) == 1);
+    config.sensor_type.clear();
+    sensors = {sensor("", 22, true),
+               sensor("android.sensor.tilt_detector", 22, true),
+               sensor("android.sensor.accelerometer", 1, true),
+               sensor("vendor.motion.pickup", 654321, true)};
+    CHECK(!select_pickup_sensor_index(sensors, config));
+
+    auto selected = sensor("xiaomi pick up sensor", 33171036, true);
+    selected.handle = 56;
+    CHECK(pickup_event_matches(selected, 33171036, 56));
+    CHECK(!pickup_event_matches(selected, 33171036, 57));
+    CHECK(!pickup_event_matches(selected, 25, 56));
+    selected.reporting_mode = 2;
+    CHECK(pickup_sensor_is_one_shot(selected));
+    selected.reporting_mode = 3;
+    CHECK(!pickup_sensor_is_one_shot(selected));
+    selected.reporting_mode = 1;
+    CHECK(!pickup_sensor_is_one_shot(selected));
+
+    CHECK(pickup_value_is_trigger(1.0F));
+    CHECK(pickup_value_is_trigger(1.0F + std::numeric_limits<float>::epsilon()));
+    CHECK(!pickup_value_is_trigger(1.0F + 2.0F * std::numeric_limits<float>::epsilon()));
+    CHECK(!pickup_value_is_trigger(0.0F));
+    CHECK(!pickup_value_is_trigger(2.0F));
+    CHECK(!pickup_value_is_trigger(std::numeric_limits<float>::quiet_NaN()));
+    CHECK(!pickup_value_is_trigger(std::numeric_limits<float>::infinity()));
+    CHECK(!pickup_value_is_trigger(-std::numeric_limits<float>::infinity()));
+}
+
+void test_pickup_activation() {
+    using oplus::touch::detail::PickupActivationState;
+    PickupActivationState state;
+    CHECK(state.transition_due(true, 100));
+    state.complete_transition(true, 0, 100);
+    CHECK(state.enabled);
+    CHECK(!state.transition_due(true, 101));
+    CHECK(state.transition_due(false, 101));
+    state.complete_transition(false, 0, 101);
+    CHECK(!state.enabled);
+    CHECK(state.transition_due(true, 102));
+
+    // Failed operations retry after five seconds, while successful state
+    // transitions never delay a quick screen-on/screen-off sequence.
+    state.complete_transition(true, -1, 102);
+    CHECK(!state.enabled);
+    CHECK(!state.transition_due(true, 5101));
+    CHECK(state.transition_due(true, 5102));
+    state.complete_transition(true, 0, 5102);
+    state.complete_transition(false, -1, 5103);
+    CHECK(state.enabled);
+    CHECK(!state.transition_due(false, 5104));
+    CHECK(state.transition_due(false, 10103));
+    state.complete_transition(false, 0, 10103);
+    CHECK(!state.enabled);
+    CHECK(state.transition_due(true, 10104));
+
+    // A failure for the opposite target does not block the new target.
+    state.enabled = true;
+    state.last_failure = std::pair{true, uint64_t{10104}};
+    CHECK(state.transition_due(false, 10105));
+
+    // A failed post-pickup disable must complete before another arm cycle,
+    // even if the wake command failed and the display remains off.
+    bool cycle_consumed = true;
+    const bool screen_off_and_setting_enabled = true;
+    state.complete_transition(false, -1, 10105);
+    CHECK(state.enabled);
+    CHECK(!state.transition_due(screen_off_and_setting_enabled && !cycle_consumed,
+                                10106));
+    CHECK(state.transition_due(screen_off_and_setting_enabled && !cycle_consumed,
+                               15105));
+    state.complete_transition(false, 0, 15105);
+    if (!state.enabled) {
+        cycle_consumed = false;
+    }
+    CHECK(state.transition_due(screen_off_and_setting_enabled && !cycle_consumed,
+                               15106));
+}
+
+void test_pickup_power_actions() {
+    using namespace oplus::touch;
+    using namespace oplus::touch::detail;
+    SensorDescriptor vendor;
+    vendor.type_code = kXiaomiPickupType;
+    vendor.string_type = "xiaomi.sensor.pickup";
+    CHECK(pickup_supports_put_down(vendor));
+    CHECK(pickup_should_monitor(vendor, ScreenState::On));
+    CHECK(pickup_should_monitor(vendor, ScreenState::Off));
+    CHECK(pickup_should_monitor(vendor, ScreenState::Doze));
+    CHECK(pickup_should_monitor(vendor, ScreenState::DozeSuspend));
+    CHECK(!pickup_should_monitor(vendor, ScreenState::Unknown));
+    CHECK(pickup_action_for_state(vendor, 1.0F, ScreenState::Off) ==
+          PickupAction::Wake);
+    CHECK(pickup_action_for_state(vendor, 1.0F, ScreenState::Doze) ==
+          PickupAction::Wake);
+    CHECK(pickup_action_for_state(vendor, 1.0F, ScreenState::DozeSuspend) ==
+          PickupAction::Wake);
+    CHECK(pickup_action_for_state(vendor, 1.0F, ScreenState::On) ==
+          PickupAction::None);
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+          PickupAction::Sleep);
+    for (const ScreenState state : {ScreenState::Off, ScreenState::Doze,
+                                    ScreenState::DozeSuspend, ScreenState::Unknown}) {
+        CHECK(pickup_action_for_state(vendor, 2.0F, state) == PickupAction::None);
+    }
+    for (const float invalid : {0.0F, 3.0F,
+                                std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(),
+                                -std::numeric_limits<float>::infinity()}) {
+        CHECK(pickup_action_for_state(vendor, invalid, ScreenState::On) ==
+              PickupAction::None);
+    }
+    vendor.type_code = 123456;
+    vendor.string_type = "xiaomi pick up sensor";
+    CHECK(pickup_supports_put_down(vendor));
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+          PickupAction::Sleep);
+    vendor.string_type = "custom.pickup";
+    CHECK(!pickup_supports_put_down(vendor));
+    CHECK(!pickup_should_monitor(vendor, ScreenState::On));
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+          PickupAction::None);
+
+    // Standard Android pickup metadata takes precedence over vendor aliases.
+    vendor.type_code = kAndroidPickupType;
+    vendor.string_type = "xiaomi.sensor.pickup";
+    CHECK(!pickup_supports_put_down(vendor));
+    CHECK(!pickup_should_monitor(vendor, ScreenState::On));
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+          PickupAction::None);
+    vendor.type_code = kXiaomiPickupType;
+    vendor.string_type = "android.sensor.pick_up_gesture";
+    CHECK(!pickup_supports_put_down(vendor));
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+          PickupAction::None);
+
+    // The fallback emits a sleep-specific key, never a power toggle.
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("oplus-touch-sleep-" + std::to_string(getpid()));
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        WakeInjector injector(fd);
+        CHECK(injector.emit_sleep());
+    }
+    std::ifstream stream(path, std::ios::binary);
+    struct input_event events[4]{};
+    stream.read(reinterpret_cast<char*>(events), sizeof(events));
+    CHECK(stream.gcount() == static_cast<std::streamsize>(sizeof(events)));
+    CHECK(events[0].type == EV_KEY && events[0].code == KEY_SLEEP &&
+          events[0].value == 1);
+    CHECK(events[1].type == EV_SYN && events[1].code == SYN_REPORT);
+    CHECK(events[2].type == EV_KEY && events[2].code == KEY_SLEEP &&
+          events[2].value == 0);
+    CHECK(events[3].type == EV_SYN && events[3].code == SYN_REPORT);
+    std::filesystem::remove(path);
+}
+
+void test_pickup_sequence() {
+    using namespace oplus::touch;
+    using namespace oplus::touch::detail;
+    SensorDescriptor vendor;
+    vendor.type_code = kXiaomiPickupType;
+    vendor.string_type = "xiaomi.sensor.pickup";
+    PickupSequenceState sequence;
+
+    // A delayed initial state or repeated table report cannot turn off an
+    // already-on display without an observed pickup in this enabled session.
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+    CHECK(sequence.observe(vendor, 1.0F, ScreenState::On) == PickupAction::None);
+    CHECK(sequence.saw_pickup);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::Sleep);
+    CHECK(!sequence.saw_pickup);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+
+    // An intentional post-wake sensor rearm preserves this sequence so
+    // lowering the phone after it wakes still turns the display off.
+    CHECK(sequence.observe(vendor, 1.0F, ScreenState::Off) == PickupAction::Wake);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::Sleep);
+    CHECK(sequence.observe(vendor, 1.0F, ScreenState::On) == PickupAction::None);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::Off) == PickupAction::None);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+
+    // Disabling the shared Settings toggle or losing screen state clears
+    // the held baseline; a new pickup is required before sleeping again.
+    (void)sequence.observe(vendor, 1.0F, ScreenState::On);
+    sequence.reset();
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+    (void)sequence.observe(vendor, 1.0F, ScreenState::On);
+    CHECK(sequence.observe(vendor, 1.0F, ScreenState::Unknown) == PickupAction::None);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+
+    vendor.type_code = kAndroidPickupType;
+    CHECK(sequence.observe(vendor, 1.0F, ScreenState::Off) == PickupAction::Wake);
+    CHECK(!sequence.saw_pickup);
+    CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+}
+
 }  // namespace
 
 int main() {
@@ -247,6 +495,10 @@ int main() {
     test_xiaomi_abi();
     test_doze_logic();
     test_panel_feature();
+    test_pickup_sensors();
+    test_pickup_activation();
+    test_pickup_power_actions();
+    test_pickup_sequence();
     if (g_failures != 0) {
         std::cerr << g_failures << " test assertion(s) failed\n";
         return 1;

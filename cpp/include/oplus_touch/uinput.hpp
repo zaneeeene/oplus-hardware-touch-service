@@ -19,6 +19,7 @@ class WakeInjector {
 
     bool valid() const { return fd_ >= 0; }
     bool emit_wake() const;
+    bool emit_sleep() const;
     bool emit_aod_preview() const;
 
   private:

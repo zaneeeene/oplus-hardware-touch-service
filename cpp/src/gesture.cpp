@@ -171,7 +171,9 @@ bool GestureHandler::start() {
     }
 
     if (config_.double_tap.enabled && xiaomi_touch_) {
-        (void)xiaomi_touch_->enable_dt2w(true);
+        const bool allowed = dt2w_allowed_ &&
+                             dt2w_allowed_->load(std::memory_order_acquire);
+        (void)xiaomi_touch_->enable_dt2w(allowed);
     }
     enable_kernel_gestures();
 
@@ -218,6 +220,10 @@ void GestureHandler::enable_kernel_gestures() {
     };
     uint64_t mask = 0;
     for (const GestureEntry* entry : entries) {
+        if (entry == &config_.double_tap &&
+            (!dt2w_allowed_ || !dt2w_allowed_->load(std::memory_order_acquire))) {
+            continue;
+        }
         if (entry->enabled && entry->gesture_id < 64) {
             mask |= uint64_t{1} << entry->gesture_id;
         }
@@ -408,6 +414,10 @@ void GestureHandler::finish_pending_single() {
 }
 
 bool GestureHandler::emit_gesture(GestureIdentity identity, int x, int y) {
+    if (identity.type == GestureType::DoubleTap &&
+        (!dt2w_allowed_ || !dt2w_allowed_->load(std::memory_order_acquire))) {
+        return true;
+    }
     const GestureEntry* entry = entry_for(identity);
     if (entry == nullptr || !entry->enabled) {
         return true;
@@ -481,8 +491,11 @@ void GestureHandler::request_dt2w_wake(GestureIdentity identity) {
 }
 
 void GestureHandler::wake_worker(GestureIdentity identity) {
-    (void)identity;
     for (int attempt = 1; attempt <= 2; ++attempt) {
+        if (identity.type == GestureType::DoubleTap &&
+            (!dt2w_allowed_ || !dt2w_allowed_->load(std::memory_order_acquire))) {
+            break;
+        }
         if (!screen_is_off_or_doze(read_screen_state())) {
             log_message(LogLevel::Debug,
                         "Wake gesture: display became awake before attempt " +
