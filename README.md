@@ -233,7 +233,7 @@ Pushing the files into a running system is not enough by itself.
 
 The AOSP prebuilt recipe is included in the source repository as `Android.mk`.
 
-### Required init label
+### Init service
 
 The included init service already contains:
 
@@ -243,20 +243,28 @@ service oplus-touch-service /vendor/bin/vendor.oplus.hardware.touch-V2-service -
     user root
     group root system input
     capabilities SYS_RESOURCE
-    seclabel u:r:oplus_hardware_touch_service:s0
     disabled
 ```
 
-The `seclabel` line requires the `oplus_hardware_touch_service` SELinux
-domain. Do not change the service to `u:r:su:s0`; use the vendor domain below.
+The init service intentionally has no hardcoded `seclabel`. The
+`oplus_hardware_touch_service` domain is entered automatically through the
+`file_contexts` entry and `init_daemon_domain()` below. This matches standard
+vendor init services and avoids a second, conflicting service label. Do not
+change the service to `u:r:su:s0`.
 
 ### Required file_contexts
 
-Add this entry to the device's vendor file contexts:
+Add these entries to the device's vendor file contexts (both are present in
+`sepolicy/oplus-hardware-touch-service-file_contexts`):
 
 ```text
 /vendor/bin/vendor.oplus.hardware.touch-V2-service u:object_r:oplus_hardware_touch_service_exec:s0
+/odm/bin/vendor.oplus.hardware.touch-V2-service u:object_r:oplus_hardware_touch_service_exec:s0
 ```
+
+The `/odm/bin` line is required when installing the ODM payload
+(`./build.sh --partition odm` or `./cpp-build.sh --partition odm`). Without the
+matching `file_contexts` entry the service cannot start on an enforcing image.
 
 In a ROM source tree, put it in the device vendor policy directory, normally
 as a file such as `sepolicy/vendor/file_contexts`. After flashing the rebuilt
@@ -296,13 +304,16 @@ init_daemon_domain(oplus_hardware_touch_service)
 # /dev/xiaomi-touch and /proc/tp_gesture
 allow oplus_hardware_touch_service touchfeature_device:chr_file rw_file_perms;
 allow oplus_hardware_touch_service proc_touchpad:file rw_file_perms;
+allow oplus_hardware_touch_service proc:file r_file_perms;
 
 # Touchscreen evdev and uinput wake/preview injection. AOSP labels
 # /dev/uinput as uhid_device; uinput_device is not a topaz policy type.
+allow oplus_hardware_touch_service input_device:dir r_dir_perms;
 allow oplus_hardware_touch_service input_device:chr_file rw_file_perms;
 allow oplus_hardware_touch_service uhid_device:chr_file rw_file_perms;
 
 # Xiaomi mi_display doze and DCS brightness interfaces.
+allow oplus_hardware_touch_service graphics_device:dir r_dir_perms;
 allow oplus_hardware_touch_service graphics_device:chr_file rw_file_perms;
 allow oplus_hardware_touch_service vendor_sysfs_graphics:dir r_dir_perms;
 allow oplus_hardware_touch_service vendor_sysfs_graphics:file rw_file_perms;
@@ -323,7 +334,7 @@ allow oplus_hardware_touch_service logd_socket:sock_file write;
 get_prop(oplus_hardware_touch_service, { debug_prop system_prop vendor_default_prop })
 
 # Binder service registration and discovery by SystemUI/system_server.
-allow oplus_hardware_touch_service servicemanager:binder call;
+allow oplus_hardware_touch_service servicemanager:binder { call transfer };
 allow oplus_hardware_touch_service oplus_hardware_touch_service_panel_service:service_manager { add find };
 allow platform_app oplus_hardware_touch_service_panel_service:service_manager find;
 allow system_app oplus_hardware_touch_service_panel_service:service_manager find;
@@ -584,8 +595,8 @@ this order:
 
 | Match | Wake-up preference |
 | --- | --- |
-| Configured string type (`xiaomi.sensor.pickup` by default) | Configured preference; non-wakeup by default |
-| Xiaomi vendor type `33171036` (Qualcomm or MediaTek) | Configured preference |
+| Configured string type (`xiaomi.sensor.pickup` by default) | Configured preference; wake-up by default |
+| Xiaomi vendor type `33171036` (Qualcomm or MediaTek) | Configured preference; wake-up by default |
 | MediaTek alias `xiaomi pick up sensor` | Wakeup first |
 | Android type `25` or `android.sensor.pick_up_gesture` | Wakeup first |
 
@@ -599,11 +610,16 @@ The selected sensor is armed while the screen is off/dozing and the setting
 is enabled. Recognized Xiaomi vendor sensors are also monitored while the
 screen is on so they can report put-down. Both directions use the existing
 `oplus_customize_gesture_wake_up_arouse` switch; no separate toggle is needed.
-Only matched finite value `1.0` can request wake, and only while off/dozing.
-Vendor value `2.0` can request sleep only while on and after an observed
-pickup in the enabled session. Initial/repeated `2.0`, unknown screen state,
-and standard Android pickup-only sensors cannot request sleep. Turning off
-the switch or rebuilding the queue clears the pickup baseline.
+Qualcomm `xiaomi.sensor.pickup` reports `1.0` for pickup and `2.0` for lowered;
+MediaTek `xiaomi pick up sensor` reports the reverse (`2.0` pickup, `1.0`
+lowered). Only a matched pickup value can request wake, and only while
+off/dozing. A recognized vendor lowering value can request sleep only while on
+and after an observed pickup in the enabled session. Initial/repeated lowering
+reports, unknown screen state, and standard Android pickup-only sensors cannot
+request sleep. Turning off the switch or rebuilding the queue clears the pickup
+baseline. The setting is read with `/system/bin/cmd settings get`; transient
+read failures keep the last known state instead of silently disabling the
+feature.
 
 Wake uses `/system/bin/cmd power wakeup 0`, including the trailing reference
 argument. Sleep uses `/system/bin/cmd power sleep`, with a sleep-only Linux
@@ -634,7 +650,7 @@ and MediaTek's
 [pickup driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/evergo-r-oss/drivers/misc/mediatek/sensors-1.0/situation/pickup_gesture/pickup_gesture.c).
 
 Validation covers both gesture build variants and simulated sensor probes in
-Rust and C++: MediaTek vendor pickup, repeated Android one-shot delivery,
+Rust and C++: MediaTek vendor pickup with inverted values, repeated Android one-shot delivery,
 default-only discovery, and rejection of unrelated tilt sensors. A live
 MT6833 probe discovered and enabled the wake-up `xiaomi pick up sensor`
 (type `33171036`, reporting mode `3`), but received no lift events during
@@ -671,7 +687,8 @@ when the seven-step sequence finishes, with a hard 15-minute limit.
 
 The sensor-manager package identity is `vendor.oplus.hardware.raise2wake`,
 matching the working reference binary's `ASensorManager_getInstanceForPackage`
-path. The non-wakeup pickup sensor is selected first by default.
+path. The wake-up pickup sensor variant is preferred by default so events are
+delivered while the AP is suspended.
 
 If raise-to-wake does not arm, run the on-device sensor probe as root:
 

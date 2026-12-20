@@ -9,6 +9,8 @@
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
+#include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -41,10 +43,6 @@ const char* level_name(LogLevel level) {
     }
 }
 #endif
-
-int redirect_to_null() {
-    return open("/dev/null", O_RDWR | O_CLOEXEC);
-}
 
 void close_if_valid(int fd) {
     if (fd >= 0) {
@@ -257,11 +255,20 @@ bool wait_for_property(const std::string& name, std::string_view expected,
 }
 
 CommandResult run_command(const std::vector<std::string>& args, bool capture_stdout,
-                          bool capture_stderr) {
+                          bool capture_stderr, uint64_t timeout_ms) {
     CommandResult result;
     if (args.empty()) {
         return result;
     }
+
+    // Build argv before fork: the child process must only use
+    // async-signal-safe operations in a multithreaded daemon.
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& arg : args) {
+        argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    argv.push_back(nullptr);
 
     int stdout_pipe[2] = {-1, -1};
     int stderr_pipe[2] = {-1, -1};
@@ -276,7 +283,7 @@ CommandResult run_command(const std::vector<std::string>& args, bool capture_std
         return result;
     }
 
-    pid_t child = fork();
+    const pid_t child = fork();
     if (child < 0) {
         result.error = errno_string(errno);
         close_if_valid(stdout_pipe[0]);
@@ -286,36 +293,21 @@ CommandResult run_command(const std::vector<std::string>& args, bool capture_std
         return result;
     }
     if (child == 0) {
-        int null_fd = redirect_to_null();
+        const int null_fd = open("/dev/null", O_RDWR);
         if (null_fd >= 0) {
-            dup2(null_fd, STDIN_FILENO);
-            if (!capture_stdout) {
-                dup2(null_fd, STDOUT_FILENO);
-            }
-            if (!capture_stderr) {
-                dup2(null_fd, STDERR_FILENO);
-            }
+            (void)dup2(null_fd, STDIN_FILENO);
+            (void)dup2(capture_stdout ? stdout_pipe[1] : null_fd, STDOUT_FILENO);
+            (void)dup2(capture_stderr ? stderr_pipe[1] : null_fd, STDERR_FILENO);
             if (null_fd > STDERR_FILENO) {
                 close(null_fd);
             }
         }
-        if (capture_stdout) {
-            dup2(stdout_pipe[1], STDOUT_FILENO);
-            close_if_valid(stdout_pipe[0]);
-            close_if_valid(stdout_pipe[1]);
+        for (const int fd : {stdout_pipe[0], stdout_pipe[1], stderr_pipe[0],
+                             stderr_pipe[1]}) {
+            if (fd > STDERR_FILENO) {
+                close(fd);
+            }
         }
-        if (capture_stderr) {
-            dup2(stderr_pipe[1], STDERR_FILENO);
-            close_if_valid(stderr_pipe[0]);
-            close_if_valid(stderr_pipe[1]);
-        }
-
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (const auto& arg : args) {
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argv.push_back(nullptr);
         execv(argv[0], argv.data());
         _exit(127);
     }
@@ -324,46 +316,117 @@ CommandResult run_command(const std::vector<std::string>& args, bool capture_std
     close_if_valid(stderr_pipe[1]);
     result.started = true;
 
-    auto read_all = [](int fd, std::string* output) {
-        char buffer[1024];
-        for (;;) {
-            ssize_t count = read(fd, buffer, sizeof(buffer));
-            if (count < 0) {
-                if (errno == EINTR) {
-                    continue;
+    bool stdout_open = capture_stdout;
+    bool stderr_open = capture_stderr;
+    for (const int fd : {stdout_pipe[0], stderr_pipe[0]}) {
+        if (fd >= 0) {
+            const int flags = fcntl(fd, F_GETFL);
+            if (flags >= 0) {
+                (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+            }
+        }
+    }
+
+    constexpr size_t kMaxCaptureBytes = 256 * 1024;
+    bool overflow = false;
+    const uint64_t deadline =
+        timeout_ms == 0 ? UINT64_MAX : now_ms() + timeout_ms;
+    bool exited = false;
+    bool timed_out = false;
+    int status = 0;
+
+    auto drain = [&](int fd, std::string* destination, bool* open_flag) {
+        char buffer[4096];
+        while (*open_flag) {
+            const ssize_t count = read(fd, buffer, sizeof(buffer));
+            if (count > 0) {
+                if (destination->size() + static_cast<size_t>(count) >
+                    kMaxCaptureBytes) {
+                    overflow = true;
+                    *open_flag = false;
+                    break;
                 }
+                destination->append(buffer, static_cast<size_t>(count));
+            } else if (count == 0) {
+                *open_flag = false;
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 break;
+            } else {
+                *open_flag = false;
             }
-            if (count == 0) {
-                break;
-            }
-            output->append(buffer, static_cast<size_t>(count));
         }
     };
 
-    if (capture_stdout) {
-        read_all(stdout_pipe[0], &result.output);
+    for (;;) {
+        if (stdout_open) {
+            drain(stdout_pipe[0], &result.output, &stdout_open);
+        }
+        if (stderr_open) {
+            drain(stderr_pipe[0], &result.error, &stderr_open);
+        }
+
+        if (!exited) {
+            const pid_t waited = waitpid(child, &status, WNOHANG);
+            if (waited == child) {
+                exited = true;
+            } else if (waited < 0 && errno != EINTR) {
+                result.error = errno_string(errno);
+                (void)kill(child, SIGKILL);
+                while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+                }
+                exited = true;
+            }
+        }
+
+        if (exited && !stdout_open && !stderr_open) {
+            break;
+        }
+        if (!exited && (overflow || now_ms() >= deadline)) {
+            timed_out = !overflow;
+            (void)kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+            }
+            exited = true;
+            break;
+        }
+        if (!exited) {
+            pollfd fds[2];
+            nfds_t count = 0;
+            if (stdout_open) {
+                fds[count++] = {stdout_pipe[0], POLLIN, 0};
+            }
+            if (stderr_open) {
+                fds[count++] = {stderr_pipe[0], POLLIN, 0};
+            }
+            if (count > 0) {
+                (void)poll(fds, count, 10);
+            } else {
+                sleep_ms(5);
+            }
+        }
     }
-    if (capture_stderr) {
-        read_all(stderr_pipe[0], &result.error);
-    }
+
     close_if_valid(stdout_pipe[0]);
     close_if_valid(stderr_pipe[0]);
 
-    int status = 0;
-    pid_t waited = -1;
-    do {
-        waited = waitpid(child, &status, 0);
-    } while (waited < 0 && errno == EINTR);
-    if (waited < 0) {
-        result.error = errno_string(errno);
+    if (overflow) {
+        result.error = "command output exceeded limit";
         result.exit_code = -1;
         return result;
     }
-    if (WIFEXITED(status)) {
-        result.exit_code = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
-        result.exit_code = 128 + WTERMSIG(status);
+    if (timed_out) {
+        result.error = "command timed out";
+        result.exit_code = -1;
+        return result;
+    }
+    if (exited) {
+        if (WIFEXITED(status)) {
+            result.exit_code = WEXITSTATUS(status);
+        } else if (WIFSIGNALED(status)) {
+            result.exit_code = 128 + WTERMSIG(status);
+        }
     }
     return result;
 }

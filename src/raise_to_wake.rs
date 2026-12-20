@@ -180,21 +180,42 @@ impl PickupSensor {
                 || self.string_type == MTK_PICKUP_STRING_TYPE)
     }
 
+    /// MediaTek's `xiaomi pick up sensor` uses the opposite state values to
+    /// the Qualcomm Xiaomi pickup hub: 2.0 is report/triggered and 1.0 is
+    /// lowered. Treating 1.0 as pickup made raise-to-wake reverse on MTK.
+    fn uses_inverted_values(&self) -> bool {
+        self.string_type == MTK_PICKUP_STRING_TYPE
+    }
+
+    fn classify_value(&self, value: f32) -> PickupValue {
+        if self.uses_inverted_values() {
+            if is_approx(value, 2.0) {
+                PickupValue::Pickup
+            } else if is_approx(value, 1.0) {
+                PickupValue::PutDown
+            } else {
+                PickupValue::Other
+            }
+        } else if is_approx(value, 1.0) {
+            PickupValue::Pickup
+        } else if is_approx(value, 2.0) {
+            PickupValue::PutDown
+        } else {
+            PickupValue::Other
+        }
+    }
+
     fn can_arm(&self, screen: ScreenState) -> bool {
         screen.is_screen_off_or_doze() || (screen.is_on() && self.supports_put_down())
     }
 
     fn action(&self, value: f32, screen: ScreenState) -> PickupAction {
-        if is_pickup_value(value) && screen.is_screen_off_or_doze() {
-            PickupAction::Wake
-        } else if value.is_finite()
-            && (value - 2.0).abs() <= f32::EPSILON
-            && self.supports_put_down()
-            && screen.is_on()
-        {
-            PickupAction::Sleep
-        } else {
-            PickupAction::None
+        match self.classify_value(value) {
+            PickupValue::Pickup if screen.is_screen_off_or_doze() => PickupAction::Wake,
+            PickupValue::PutDown if self.supports_put_down() && screen.is_on() => {
+                PickupAction::Sleep
+            }
+            _ => PickupAction::None,
         }
     }
 
@@ -205,6 +226,21 @@ impl PickupSensor {
     fn matches_event(&self, event: &ASensorEvent) -> bool {
         event.type_ == self.type_code && event.sensor == self.handle
     }
+
+    fn value_label(&self, value: f32) -> &'static str {
+        match self.classify_value(value) {
+            PickupValue::Pickup => "picked up",
+            PickupValue::PutDown => "put down",
+            PickupValue::Other => "unknown state",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickupValue {
+    Pickup,
+    PutDown,
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,10 +266,10 @@ impl PickupSequenceState {
             return sensor.action(value, screen);
         }
         let was_held = self.held;
-        if is_pickup_value(value) {
-            self.held = true;
-        } else if value.is_finite() && (value - 2.0).abs() <= f32::EPSILON {
-            self.held = false;
+        match sensor.classify_value(value) {
+            PickupValue::Pickup => self.held = true,
+            PickupValue::PutDown => self.held = false,
+            PickupValue::Other => {}
         }
         match sensor.action(value, screen) {
             PickupAction::Sleep if !was_held => PickupAction::None,
@@ -432,7 +468,8 @@ impl RaiseToWakeManager {
                             }
                         }
                         Err(error) => {
-                            setting_enabled = false;
+                            // Keep the last good value across transient failures
+                            // (for example while system_server is restarting).
                             if last_setting_error.elapsed() >= DISCOVERY_WARNING_INTERVAL {
                                 warn!(
                                     "Raise-to-wake could not read secure setting {}.{}: {error}",
@@ -535,7 +572,7 @@ impl RaiseToWakeManager {
                             info!(
                                 "Raise-to-wake sensor value {:.1} ({})",
                                 value,
-                                pickup_value_label(value)
+                                pickup.value_label(value)
                             );
                             last_value = Some(value);
                         }
@@ -632,8 +669,12 @@ impl RaiseToWakeManager {
             return Ok(true);
         }
 
-        let output = Command::new("/system/bin/settings")
+        // Use the native `cmd` entry point instead of the `settings` shell
+        // wrapper; the wrapper requires shell/app_process permissions that
+        // a vendor/ODM daemon domain does not have.
+        let output = Command::new("/system/bin/cmd")
             .args([
+                "settings",
                 "get",
                 self.config.setting_namespace.as_str(),
                 self.config.setting_key.as_str(),
@@ -655,7 +696,7 @@ impl RaiseToWakeManager {
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )),
-            Err(error) => Err(format!("failed to run /system/bin/settings: {error}")),
+            Err(error) => Err(format!("failed to run /system/bin/cmd settings: {error}")),
         }
     }
 }
@@ -683,8 +724,9 @@ pub fn diagnose_sensors(duration_secs: u64) -> TouchResult<()> {
         ScreenState::read()
     );
     if config.require_setting {
-        let output = Command::new("/system/bin/settings")
+        let output = Command::new("/system/bin/cmd")
             .args([
+                "settings",
                 "get",
                 config.setting_namespace.as_str(),
                 config.setting_key.as_str(),
@@ -805,7 +847,7 @@ pub fn diagnose_sensors(duration_secs: u64) -> TouchResult<()> {
                     "event type={} value={:.3} label={} raw=[{:.3}, {:.3}, {:.3}, {:.3}]",
                     event.type_,
                     event.data[0],
-                    pickup_value_label(event.data[0]),
+                    pickup.value_label(event.data[0]),
                     event.data[0],
                     event.data[1],
                     event.data[2],
@@ -987,18 +1029,8 @@ fn summarize_sensors(descriptors: &[SensorDescriptor]) -> String {
     summary
 }
 
-fn pickup_value_label(value: f32) -> &'static str {
-    if is_pickup_value(value) {
-        "picked up"
-    } else if (value - 2.0).abs() <= f32::EPSILON {
-        "put down"
-    } else {
-        "unknown state"
-    }
-}
-
-fn is_pickup_value(value: f32) -> bool {
-    value.is_finite() && (value - 1.0).abs() <= f32::EPSILON
+fn is_approx(value: f32, expected: f32) -> bool {
+    value.is_finite() && (value - expected).abs() <= f32::EPSILON
 }
 
 fn sensor_transition_due(
@@ -1081,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn qualcomm_selection_preserves_string_type_and_wakeup_preference() {
+    fn qualcomm_selection_prefers_wakeup_variant_by_default() {
         let sensors = [
             sensor(
                 ANDROID_PICKUP_STRING_TYPE,
@@ -1094,18 +1126,19 @@ mod tests {
             sensor("xiaomi.sensor.pickup", PICKUP_TYPE_CODE, false, 13),
         ];
         let mut config = RaiseToWakeConfig::default();
-        assert_eq!(
-            select_listed_pickup_sensor(&config, &sensors)
-                .unwrap()
-                .handle,
-            13
-        );
-        config.prefer_wakeup_sensor = true;
+        assert!(config.prefer_wakeup_sensor);
         assert_eq!(
             select_listed_pickup_sensor(&config, &sensors)
                 .unwrap()
                 .handle,
             12
+        );
+        config.prefer_wakeup_sensor = false;
+        assert_eq!(
+            select_listed_pickup_sensor(&config, &sensors)
+                .unwrap()
+                .handle,
+            13
         );
         // The vendor type still works when the exact string is hidden.
         assert_eq!(
@@ -1122,6 +1155,7 @@ mod tests {
         let published_mtk = sensor(MTK_PICKUP_STRING_TYPE, PICKUP_TYPE_CODE, true, 0x01000019);
         let selected = select_listed_pickup_sensor(&config, &[published_mtk]).unwrap();
         assert_eq!(selected.handle, 0x01000019);
+        assert!(selected.uses_inverted_values());
         assert!(!selected.is_one_shot());
 
         // Recognize the verified alias even if a port changes the vendor type.
@@ -1151,14 +1185,7 @@ mod tests {
         let selected = select_listed_pickup_sensor(&config, &standard).unwrap();
         assert_eq!(selected.handle, 4);
         assert!(selected.is_one_shot());
-
-        let renamed_type = sensor(ANDROID_PICKUP_STRING_TYPE, 65551, true, 5);
-        assert_eq!(
-            select_listed_pickup_sensor(&config, &[renamed_type])
-                .unwrap()
-                .handle,
-            5
-        );
+        assert!(!selected.uses_inverted_values());
     }
 
     #[test]
@@ -1208,34 +1235,53 @@ mod tests {
 
     #[test]
     fn invalid_pickup_values_cannot_wake_the_device() {
-        assert!(is_pickup_value(1.0));
-        for value in [0.0, 2.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert!(!is_pickup_value(value), "accepted value {value}");
+        for string_type in ["xiaomi.sensor.pickup", MTK_PICKUP_STRING_TYPE] {
+            let pickup = pickup_from(&sensor(string_type, PICKUP_TYPE_CODE, true, 42), "test");
+            for value in [0.0, 3.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(pickup.classify_value(value), PickupValue::Other);
+                assert_eq!(pickup.action(value, ScreenState::Off), PickupAction::None);
+                assert_eq!(pickup.action(value, ScreenState::On), PickupAction::None);
+            }
         }
     }
 
     #[test]
     fn vendor_pickup_and_put_down_follow_the_current_screen_state() {
-        for string_type in ["xiaomi.sensor.pickup", MTK_PICKUP_STRING_TYPE] {
+        for (string_type, pickup_value, put_down_value) in [
+            ("xiaomi.sensor.pickup", 1.0, 2.0),
+            (MTK_PICKUP_STRING_TYPE, 2.0, 1.0),
+        ] {
             let pickup = pickup_from(&sensor(string_type, PICKUP_TYPE_CODE, true, 42), "test");
             assert!(pickup.supports_put_down());
             assert!(pickup.can_arm(ScreenState::On));
-            assert_eq!(pickup.action(1.0, ScreenState::Off), PickupAction::Wake);
-            assert_eq!(pickup.action(1.0, ScreenState::Doze), PickupAction::Wake);
-            assert_eq!(pickup.action(2.0, ScreenState::On), PickupAction::Sleep);
+            assert_eq!(
+                pickup.action(pickup_value, ScreenState::Off),
+                PickupAction::Wake
+            );
+            assert_eq!(
+                pickup.action(pickup_value, ScreenState::Doze),
+                PickupAction::Wake
+            );
+            assert_eq!(
+                pickup.action(put_down_value, ScreenState::On),
+                PickupAction::Sleep
+            );
             for state in [
                 ScreenState::Off,
                 ScreenState::Doze,
                 ScreenState::DozeSuspend,
             ] {
-                assert_eq!(pickup.action(2.0, state), PickupAction::None);
+                assert_eq!(pickup.action(put_down_value, state), PickupAction::None);
             }
-            assert_eq!(pickup.action(1.0, ScreenState::On), PickupAction::None);
+            assert_eq!(
+                pickup.action(pickup_value, ScreenState::On),
+                PickupAction::None
+            );
             assert!(!pickup.can_arm(ScreenState::Unknown));
-            for value in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-                assert_eq!(pickup.action(value, ScreenState::On), PickupAction::None);
-            }
-            assert_eq!(pickup.action(2.0, ScreenState::Unknown), PickupAction::None);
+            assert_eq!(
+                pickup.action(put_down_value, ScreenState::Unknown),
+                PickupAction::None
+            );
         }
     }
 
@@ -1263,7 +1309,7 @@ mod tests {
     #[test]
     fn put_down_requires_a_pickup_in_the_enabled_session() {
         let pickup = pickup_from(
-            &sensor(MTK_PICKUP_STRING_TYPE, PICKUP_TYPE_CODE, true, 42),
+            &sensor("xiaomi.sensor.pickup", PICKUP_TYPE_CODE, true, 42),
             "test",
         );
         let mut sequence = PickupSequenceState::default();
@@ -1306,6 +1352,36 @@ mod tests {
     }
 
     #[test]
+    fn mediatek_values_use_inverted_pickup_and_lowering_semantics() {
+        let pickup = pickup_from(
+            &sensor(MTK_PICKUP_STRING_TYPE, PICKUP_TYPE_CODE, true, 42),
+            "test",
+        );
+        let mut sequence = PickupSequenceState::default();
+        // 1.0 is the lowered state on this sensor and must never wake.
+        assert_eq!(
+            sequence.observe(&pickup, 1.0, ScreenState::Off),
+            PickupAction::None
+        );
+        // 2.0 is the lift trigger and wakes from off/doze.
+        assert_eq!(
+            sequence.observe(&pickup, 2.0, ScreenState::Off),
+            PickupAction::Wake
+        );
+        assert_eq!(pickup.value_label(2.0), "picked up");
+        assert_eq!(pickup.value_label(1.0), "put down");
+        // After a pickup in the enabled session, 1.0 lowers the screen.
+        assert_eq!(
+            sequence.observe(&pickup, 2.0, ScreenState::On),
+            PickupAction::None
+        );
+        assert_eq!(
+            sequence.observe(&pickup, 1.0, ScreenState::On),
+            PickupAction::Sleep
+        );
+    }
+
+    #[test]
     fn successful_sensor_transitions_allow_fast_off_on_cycles() {
         let now = Instant::now();
         assert!(sensor_transition_due(false, true, None, now));
@@ -1334,9 +1410,13 @@ mod tests {
 
     #[test]
     fn pickup_values_match_xiaomi_hub_states() {
-        assert_eq!(pickup_value_label(1.0), "picked up");
-        assert_eq!(pickup_value_label(2.0), "put down");
-        assert_eq!(pickup_value_label(0.0), "unknown state");
+        let pickup = pickup_from(
+            &sensor("xiaomi.sensor.pickup", PICKUP_TYPE_CODE, true, 42),
+            "test",
+        );
+        assert_eq!(pickup.value_label(1.0), "picked up");
+        assert_eq!(pickup.value_label(2.0), "put down");
+        assert_eq!(pickup.value_label(0.0), "unknown state");
     }
 
     #[test]

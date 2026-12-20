@@ -30,7 +30,9 @@ The daemon is one executable with long-lived workers:
 - `raise_to_wake.cpp` discovers pickup sensors through `libandroid.so`, keeping
   the configured/Xiaomi sensor first and falling back to the MediaTek
   `xiaomi pick up sensor` string type or Android pickup gesture (type `25`).
-  Automatic MediaTek/Android fallbacks prefer wake-up sensors. The queue
+  Wake-up sensor variants are preferred for all matches (the non-wake-up
+  variant misses events during AP suspend). MediaTek's `xiaomi pick up sensor`
+  uses inverted state values (`2.0` pickup, `1.0` lowered). The queue
   re-arms one-shot sensors after delivery. Valid pickup events consume and
   disable special-trigger sensors before the next arm cycle, matching the
   working Qualcomm helper. Successful transitions happen immediately; only
@@ -42,7 +44,8 @@ No runtime configuration file is used. Defaults are compiled from
 `include/oplus_touch/config.hpp`.
 
 `dt2w_settings.cpp` reads the current user's secure settings before gestures
-start and every two seconds. `oplus_customize_gesture_double_touch_on` takes
+start and every two seconds using `/system/bin/cmd settings`, not the shell
+wrapper. `oplus_customize_gesture_double_touch_on` takes
 priority over the legacy `oplus_customize_gesture_double_touch`, with
 `disable_gestures=1` overriding both. Missing keys keep the compiled default;
 invalid or failed reads keep the current state. `oplus_screen_off_gesture_state`
@@ -96,6 +99,9 @@ ANDROID_API_LEVEL                      target API, default 30
 CPP_BUILD_DIR                          build root, default build/cpp
 CPP_OUT_DIR                            output root, default build/cpp/out
 ```
+
+`--partition odm` (or `PARTITION=odm`) packages the same binary for `/odm/bin`
+and `/odm/etc/init` under a separate output directory.
 
 The script performs a host build first, runs the C++ logic tests and the
 executable self-test, cross-compiles the requested Android variants, checks
@@ -172,14 +178,11 @@ adb shell chmod 0644 /vendor/etc/init/vendor.oplus.hardware.touch-V2-service.rc
 adb reboot
 ```
 
-The included init service uses:
-
-```text
-seclabel u:r:oplus_hardware_touch_service:s0
-```
-
-The complete SELinux policy, `file_contexts`, `service_contexts`, required
-permissions, and service-manager rules are in the repository root
+The init service does not hardcode `seclabel`; init enters the
+`oplus_hardware_touch_service` domain through `file_contexts` and
+`init_daemon_domain()`. The complete SELinux policy, `file_contexts`
+(including the `/odm/bin` path), `service_contexts`, required permissions, and
+service-manager rules are in the repository root
 [`README.md`](../README.md#vendor-installation). Use those rules for both the
 Rust and C++ builds.
 

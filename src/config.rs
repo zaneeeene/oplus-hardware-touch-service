@@ -111,8 +111,9 @@ pub struct RaiseToWakeConfig {
     /// Sensor-manager package identity used by the working OPlus binary.
     pub sensor_package: String,
 
-    /// Prefer the wake-up variant when both pickup sensors are present. The
-    /// proven OPlus binary selects the non-wake-up variant first.
+    /// Prefer the wake-up variant when both pickup sensors are present.
+    /// Non-wake-up sensors never receive events while the AP is suspended,
+    /// so the wake-up variant is required for raise-to-wake to work.
     pub prefer_wakeup_sensor: bool,
 
     /// Require the OPlus Settings switch before arming the sensor.
@@ -348,7 +349,7 @@ impl Default for RaiseToWakeConfig {
             enabled: true,
             sensor_type: default_pickup_sensor_type(),
             sensor_package: default_raise_package(),
-            prefer_wakeup_sensor: false,
+            prefer_wakeup_sensor: true,
             require_setting: true,
             setting_namespace: default_raise_setting_namespace(),
             setting_key: default_raise_setting_key(),

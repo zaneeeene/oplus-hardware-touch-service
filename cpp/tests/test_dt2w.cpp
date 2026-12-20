@@ -139,12 +139,27 @@ void test_sysfs_backend_and_independent_failures() {
     std::filesystem::remove_all(directory);
 }
 
+void test_run_command_capture_and_timeout() {
+    using namespace oplus::touch;
+    const char* shell = access("/system/bin/sh", X_OK) == 0 ? "/system/bin/sh" : "/bin/sh";
+    const auto captured = run_command({shell, "-c", "printf 'a=1\\n'"}, true, false, 1000);
+    CHECK(captured.started);
+    CHECK(captured.exit_code == 0);
+    CHECK(captured.output == "a=1\n");
+
+    const auto timed_out = run_command({shell, "-c", "sleep 2"}, false, false, 100);
+    CHECK(timed_out.started);
+    CHECK(timed_out.exit_code == -1);
+    CHECK(timed_out.error == "command timed out");
+}
+
 }  // namespace
 
 int main() {
     test_setting_resolution();
     test_setting_snapshot_parser();
     test_sysfs_backend_and_independent_failures();
+    test_run_command_capture_and_timeout();
     if (failures != 0) {
         return 1;
     }

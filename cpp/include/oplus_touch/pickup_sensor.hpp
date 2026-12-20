@@ -56,7 +56,9 @@ std::optional<size_t> select_pickup_sensor_index(
     const std::vector<SensorDescriptor>& sensors, const RaiseToWakeConfig& config);
 bool pickup_event_matches(const SensorDescriptor& sensor, int32_t type,
                           int32_t handle);
-bool pickup_value_is_trigger(float value);
+bool pickup_uses_inverted_values(const SensorDescriptor& sensor);
+bool pickup_value_is_trigger(const SensorDescriptor& sensor, float value);
+bool pickup_value_is_put_down(const SensorDescriptor& sensor, float value);
 bool pickup_sensor_is_one_shot(const SensorDescriptor& sensor);
 bool pickup_supports_put_down(const SensorDescriptor& sensor);
 bool pickup_should_monitor(const SensorDescriptor& sensor, ScreenState screen);

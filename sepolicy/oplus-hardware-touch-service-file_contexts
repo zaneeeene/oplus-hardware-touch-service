@@ -1,3 +1,6 @@
 # Only the daemon executable needs a custom label. Touch, proc and display
 # nodes intentionally keep the device's existing labels; see the .te file.
+# Install the executable in either /vendor/bin or /odm/bin and keep the
+# matching line in the ROM's vendor/ODM file_contexts.
 /vendor/bin/vendor.oplus.hardware.touch-V2-service u:object_r:oplus_hardware_touch_service_exec:s0
+/odm/bin/vendor.oplus.hardware.touch-V2-service u:object_r:oplus_hardware_touch_service_exec:s0

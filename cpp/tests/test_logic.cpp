@@ -252,6 +252,7 @@ void test_pickup_sensors() {
         return result;
     };
     RaiseToWakeConfig config;
+    CHECK(config.prefer_wakeup_sensor);
     std::vector<SensorDescriptor> sensors{
         sensor("android.sensor.pick_up_gesture", 25, true),
         sensor("xiaomi pick up sensor", 123456, true),
@@ -259,9 +260,12 @@ void test_pickup_sensors() {
         sensor("xiaomi.sensor.pickup", 33171036, true),
         sensor("xiaomi.sensor.pickup", 33171036, false),
     };
+    // Default must choose the wake-up variant: non-wakeup sensors do not
+    // deliver events while the AP is suspended.
+    CHECK(select_pickup_sensor_index(sensors, config) == 3);
+    config.prefer_wakeup_sensor = false;
     CHECK(select_pickup_sensor_index(sensors, config) == 4);
     config.prefer_wakeup_sensor = true;
-    CHECK(select_pickup_sensor_index(sensors, config) == 3);
 
     // The proven Xiaomi path stays ahead of automatic fallbacks.
     sensors.resize(3);
@@ -269,6 +273,7 @@ void test_pickup_sensors() {
     config.prefer_wakeup_sensor = false;
     sensors.push_back(sensor("renamed.vendor.pickup", 33171036, false));
     CHECK(select_pickup_sensor_index(sensors, config) == 3);
+    config.prefer_wakeup_sensor = true;
 
     // MediaTek and standard Android fallbacks favor wake-up delivery even
     // when the original Xiaomi configuration prefers its non-wake-up sensor.
@@ -304,14 +309,33 @@ void test_pickup_sensors() {
     selected.reporting_mode = 1;
     CHECK(!pickup_sensor_is_one_shot(selected));
 
-    CHECK(pickup_value_is_trigger(1.0F));
-    CHECK(pickup_value_is_trigger(1.0F + std::numeric_limits<float>::epsilon()));
-    CHECK(!pickup_value_is_trigger(1.0F + 2.0F * std::numeric_limits<float>::epsilon()));
-    CHECK(!pickup_value_is_trigger(0.0F));
-    CHECK(!pickup_value_is_trigger(2.0F));
-    CHECK(!pickup_value_is_trigger(std::numeric_limits<float>::quiet_NaN()));
-    CHECK(!pickup_value_is_trigger(std::numeric_limits<float>::infinity()));
-    CHECK(!pickup_value_is_trigger(-std::numeric_limits<float>::infinity()));
+    SensorDescriptor standard;
+    standard.string_type = "xiaomi.sensor.pickup";
+    standard.type_code = 33171036;
+    CHECK(!pickup_uses_inverted_values(standard));
+    CHECK(pickup_value_is_trigger(standard, 1.0F));
+    CHECK(pickup_value_is_trigger(standard, 1.0F + std::numeric_limits<float>::epsilon()));
+    CHECK(!pickup_value_is_trigger(
+        standard, 1.0F + 2.0F * std::numeric_limits<float>::epsilon()));
+    CHECK(!pickup_value_is_trigger(standard, 0.0F));
+    CHECK(!pickup_value_is_trigger(standard, 2.0F));
+    CHECK(pickup_value_is_put_down(standard, 2.0F));
+    CHECK(!pickup_value_is_put_down(standard, 1.0F));
+    for (const float invalid : {std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(),
+                                -std::numeric_limits<float>::infinity()}) {
+        CHECK(!pickup_value_is_trigger(standard, invalid));
+        CHECK(!pickup_value_is_put_down(standard, invalid));
+    }
+
+    SensorDescriptor mediatek;
+    mediatek.string_type = "xiaomi pick up sensor";
+    mediatek.type_code = 33171036;
+    CHECK(pickup_uses_inverted_values(mediatek));
+    CHECK(pickup_value_is_trigger(mediatek, 2.0F));
+    CHECK(!pickup_value_is_trigger(mediatek, 1.0F));
+    CHECK(pickup_value_is_put_down(mediatek, 1.0F));
+    CHECK(!pickup_value_is_put_down(mediatek, 2.0F));
 }
 
 void test_pickup_activation() {
@@ -400,8 +424,15 @@ void test_pickup_power_actions() {
     vendor.type_code = 123456;
     vendor.string_type = "xiaomi pick up sensor";
     CHECK(pickup_supports_put_down(vendor));
-    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+    // MediaTek values are inverted: 2.0 wakes, 1.0 lowers.
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::Off) ==
+          PickupAction::Wake);
+    CHECK(pickup_action_for_state(vendor, 1.0F, ScreenState::Off) ==
+          PickupAction::None);
+    CHECK(pickup_action_for_state(vendor, 1.0F, ScreenState::On) ==
           PickupAction::Sleep);
+    CHECK(pickup_action_for_state(vendor, 2.0F, ScreenState::On) ==
+          PickupAction::None);
     vendor.string_type = "custom.pickup";
     CHECK(!pickup_supports_put_down(vendor));
     CHECK(!pickup_should_monitor(vendor, ScreenState::On));
@@ -482,6 +513,22 @@ void test_pickup_sequence() {
     CHECK(sequence.observe(vendor, 1.0F, ScreenState::Off) == PickupAction::Wake);
     CHECK(!sequence.saw_pickup);
     CHECK(sequence.observe(vendor, 2.0F, ScreenState::On) == PickupAction::None);
+
+    // MediaTek alias uses inverted values: 2.0 picks up, 1.0 puts down.
+    SensorDescriptor mediatek;
+    mediatek.type_code = kXiaomiPickupType;
+    mediatek.string_type = "xiaomi pick up sensor";
+    PickupSequenceState mtk_sequence;
+    CHECK(mtk_sequence.observe(mediatek, 1.0F, ScreenState::Off) ==
+          PickupAction::None);
+    CHECK(mtk_sequence.observe(mediatek, 2.0F, ScreenState::Off) ==
+          PickupAction::Wake);
+    CHECK(mtk_sequence.observe(mediatek, 2.0F, ScreenState::On) ==
+          PickupAction::None);
+    CHECK(mtk_sequence.saw_pickup);
+    CHECK(mtk_sequence.observe(mediatek, 1.0F, ScreenState::On) ==
+          PickupAction::Sleep);
+    CHECK(!mtk_sequence.saw_pickup);
 }
 
 }  // namespace

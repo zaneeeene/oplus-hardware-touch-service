@@ -8,13 +8,14 @@ PROJECT_NAME="oplus-hardware-touch-service"
 HAL_NAME="vendor.oplus.hardware.touch-V2-service"
 API="${ANDROID_API_LEVEL:-30}"
 VARIANT="${CPP_GESTURE_VARIANT:-stable}"
+PARTITION="${CPP_PARTITION:-${PARTITION:-vendor}}"
 BUILD_ROOT="${CPP_BUILD_DIR:-$ROOT/build/cpp}"
 OUT_ROOT="${CPP_OUT_DIR:-$BUILD_ROOT/out}"
 INIT_RC="$ROOT/etc/init/$HAL_NAME.rc"
 
 usage() {
     cat <<'EOF'
-Usage: ./cpp-build.sh [--variant stable|backlight|both]
+Usage: ./cpp-build.sh [--variant stable|backlight|both] [--partition vendor|odm]
 
 C++ gesture backends:
   stable     Standard touchscreen discovery and cmd input preview path.
@@ -22,11 +23,16 @@ C++ gesture backends:
              the direct /system/bin/input keyevent 134 preview path.
   both       Build stable and backlight into separate output directories.
 
+Partitions:
+  vendor     Install under vendor/bin and vendor/etc/init (default).
+  odm        Install under odm/bin and odm/etc/init.
+
 Environment:
   ANDROID_NDK_HOME / ANDROID_NDK_ROOT  Android NDK r26/r27 location
   CPP_CLANG / CPP_CLANGXX              Host-executable Clang compilers
   ANDROID_API_LEVEL                    Target API (default: 30)
   CPP_GESTURE_VARIANT                  Default variant when no option is given
+  PARTITION / CPP_PARTITION            Default partition when no option is given
 EOF
 }
 
@@ -45,6 +51,19 @@ while [[ $# -gt 0 ]]; do
             VARIANT="${1#*=}"
             shift
             ;;
+        --partition)
+            if [[ $# -lt 2 ]]; then
+                echo "$1 requires a value" >&2
+                usage >&2
+                exit 2
+            fi
+            PARTITION="$2"
+            shift 2
+            ;;
+        --partition=*)
+            PARTITION="${1#*=}"
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -61,6 +80,15 @@ case "$VARIANT" in
     stable|backlight|both) ;;
     *)
         echo "Unsupported C++ gesture variant: $VARIANT" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+case "$PARTITION" in
+    vendor|odm) ;;
+    *)
+        echo "Unsupported partition: $PARTITION" >&2
         usage >&2
         exit 2
         ;;
@@ -166,12 +194,18 @@ build_variant() {
     local bin_out
     local sums_out
     local stage
+    local init_rc="$INIT_RC"
 
     if [[ "$variant" == "backlight" ]]; then
         feature="ON"
         output_subdir="/backlight-gesture"
         artifact_suffix="-cpp-backlight-gesture"
         out_dir="$OUT_ROOT/backlight-gesture"
+    fi
+    if [[ "$PARTITION" == "odm" ]]; then
+        out_dir="$out_dir/odm"
+        artifact_suffix="${artifact_suffix}-odm"
+        init_rc="$ROOT/etc/init-odm/$HAL_NAME.rc"
     fi
 
     zip_out="$out_dir/${PROJECT_NAME}${artifact_suffix}-vendor.zip"
@@ -207,9 +241,9 @@ build_variant() {
     fi
 
     stage="$(mktemp -d)"
-    mkdir -p "$stage/vendor/bin" "$stage/vendor/etc/init"
-    install -Dm0755 "$binary" "$stage/vendor/bin/$HAL_NAME"
-    install -Dm0644 "$INIT_RC" "$stage/vendor/etc/init/$HAL_NAME.rc"
+    mkdir -p "$stage/$PARTITION/bin" "$stage/$PARTITION/etc/init"
+    install -Dm0755 "$binary" "$stage/$PARTITION/bin/$HAL_NAME"
+    install -Dm0644 "$init_rc" "$stage/$PARTITION/etc/init/$HAL_NAME.rc"
     install -Dm0644 "$ROOT/README.md" "$stage/README.md"
 
     mkdir -p "$out_dir"
@@ -230,8 +264,8 @@ build_variant() {
     expected="$(
         printf '%s\n' \
             README.md \
-            "vendor/bin/$HAL_NAME" \
-            "vendor/etc/init/$HAL_NAME.rc" |
+            "$PARTITION/bin/$HAL_NAME" \
+            "$PARTITION/etc/init/$HAL_NAME.rc" |
             sort
     )"
     if [[ "$actual" != "$expected" ]]; then
@@ -249,6 +283,7 @@ build_variant() {
 
     echo
     echo "C++ gesture variant: $variant"
+    echo "Partition:           $PARTITION"
     echo "Android binary:     $binary"
     echo "Vendor binary:      $bin_out"
     echo "Vendor ZIP:         $zip_out"

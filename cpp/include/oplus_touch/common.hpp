@@ -53,7 +53,7 @@ struct CommandResult {
 };
 
 CommandResult run_command(const std::vector<std::string>& args, bool capture_stdout = false,
-                          bool capture_stderr = false);
+                          bool capture_stderr = false, uint64_t timeout_ms = 5000);
 
 std::string errno_string(int error_number);
 std::string join_strings(const std::vector<std::string>& values, std::string_view separator);

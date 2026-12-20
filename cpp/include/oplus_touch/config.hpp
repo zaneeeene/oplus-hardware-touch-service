@@ -28,7 +28,8 @@ struct RaiseToWakeConfig {
     bool enabled = true;
     std::string sensor_type = "xiaomi.sensor.pickup";
     std::string sensor_package = "vendor.oplus.hardware.raise2wake";
-    bool prefer_wakeup_sensor = false;
+    // Non-wake-up sensors stop delivering events while the AP is suspended.
+    bool prefer_wakeup_sensor = true;
     bool require_setting = true;
     std::string setting_namespace = "secure";
     std::string setting_key = "oplus_customize_gesture_wake_up_arouse";

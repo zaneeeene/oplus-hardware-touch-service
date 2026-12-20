@@ -64,9 +64,30 @@ bool pickup_event_matches(const SensorDescriptor& sensor, int32_t type,
     return sensor.type_code == type && sensor.handle == handle;
 }
 
-bool pickup_value_is_trigger(float value) {
+namespace {
+
+bool approx_value(float value, float expected) {
     return std::isfinite(value) &&
-           std::abs(value - 1.0F) <= std::numeric_limits<float>::epsilon();
+           std::abs(value - expected) <= std::numeric_limits<float>::epsilon();
+}
+
+}  // namespace
+
+bool pickup_uses_inverted_values(const SensorDescriptor& sensor) {
+    // MediaTek's `xiaomi pick up sensor` reports 2.0 when raised and 1.0 when
+    // lowered, opposite to the Qualcomm Xiaomi pickup hub. Using the Qualcomm
+    // mapping here made raise-to-wake run backwards on MTK.
+    return sensor.string_type == "xiaomi pick up sensor";
+}
+
+bool pickup_value_is_trigger(const SensorDescriptor& sensor, float value) {
+    return pickup_uses_inverted_values(sensor) ? approx_value(value, 2.0F)
+                                               : approx_value(value, 1.0F);
+}
+
+bool pickup_value_is_put_down(const SensorDescriptor& sensor, float value) {
+    return pickup_uses_inverted_values(sensor) ? approx_value(value, 1.0F)
+                                               : approx_value(value, 2.0F);
 }
 
 bool pickup_sensor_is_one_shot(const SensorDescriptor& sensor) {
@@ -92,12 +113,11 @@ bool pickup_should_monitor(const SensorDescriptor& sensor, ScreenState screen) {
 
 PickupAction pickup_action_for_state(const SensorDescriptor& sensor, float value,
                                      ScreenState screen) {
-    if (pickup_value_is_trigger(value) && screen_is_off_or_doze(screen)) {
+    if (pickup_value_is_trigger(sensor, value) && screen_is_off_or_doze(screen)) {
         return PickupAction::Wake;
     }
     if (screen == ScreenState::On && pickup_supports_put_down(sensor) &&
-        std::isfinite(value) &&
-        std::abs(value - 2.0F) <= std::numeric_limits<float>::epsilon()) {
+        pickup_value_is_put_down(sensor, value)) {
         return PickupAction::Sleep;
     }
     return PickupAction::None;
@@ -110,12 +130,11 @@ PickupAction PickupSequenceState::observe(const SensorDescriptor& sensor, float 
         return pickup_action_for_state(sensor, value, screen);
     }
     const PickupAction action = pickup_action_for_state(sensor, value, screen);
-    if (pickup_value_is_trigger(value)) {
+    if (pickup_value_is_trigger(sensor, value)) {
         // Record the held state even while the display is already on or
         // during startup grace, when a wake action is deliberately ignored.
         saw_pickup = true;
-    } else if (std::isfinite(value) &&
-               std::abs(value - 2.0F) <= std::numeric_limits<float>::epsilon()) {
+    } else if (pickup_value_is_put_down(sensor, value)) {
         const bool was_picked_up = saw_pickup;
         reset();
         if (action == PickupAction::Sleep && !was_picked_up) {
@@ -382,11 +401,11 @@ std::string summarize_sensors(const std::vector<SensorDescriptor>& descriptors) 
     return summary.str();
 }
 
-const char* pickup_value_label(float value) {
-    if (pickup_value_is_trigger(value)) {
+const char* pickup_value_label(const SensorDescriptor& sensor, float value) {
+    if (pickup_value_is_trigger(sensor, value)) {
         return "picked up";
     }
-    if (value >= 2.0F - 0.000001F && value <= 2.0F + 0.000001F) {
+    if (pickup_value_is_put_down(sensor, value)) {
         return "put down";
     }
     return "unknown state";
@@ -396,15 +415,20 @@ bool setting_enabled(const RaiseToWakeConfig& config, std::string* error) {
     if (!config.require_setting) {
         return true;
     }
+    // Use the native `cmd` entry point instead of the `settings` shell
+    // wrapper, which is not executable from a vendor/ODM daemon domain.
     CommandResult result = run_command(
-        {"/system/bin/settings", "get", config.setting_namespace, config.setting_key},
+        {"/system/bin/cmd", "settings", "get", config.setting_namespace,
+         config.setting_key},
         true, true);
     if (!result.started || result.exit_code != 0) {
         if (error != nullptr) {
             *error = result.started
-                         ? "settings exited with " + std::to_string(result.exit_code) +
-                               ": " + trim(result.error)
-                         : "failed to run /system/bin/settings: " + result.error;
+                         ? "cmd settings exited with " +
+                               std::to_string(result.exit_code) + ": " +
+                               trim(result.error)
+                         : "failed to run /system/bin/cmd settings: " +
+                               result.error;
         }
         return false;
     }
@@ -588,7 +612,8 @@ void RaiseToWakeManager::run_sensor_loop() {
                         last_setting_state = *enabled;
                     }
                 } else {
-                    setting_value = false;
+                    // Keep the last good value across transient failures,
+                    // such as system_server restarting during boot.
                     if (now_ms() - last_setting_error >= 30000) {
                         log_message(
                             LogLevel::Warn,
@@ -674,7 +699,7 @@ void RaiseToWakeManager::run_sensor_loop() {
                         log_message(LogLevel::Info,
                                     "Raise-to-wake sensor value " +
                                         std::to_string(value) + " (" +
-                                        pickup_value_label(value) + ")");
+                                        pickup_value_label(*pickup, value) + ")");
                         last_value = value;
                     }
                     // Refresh the screen state after polling so a put-down
@@ -862,7 +887,7 @@ int diagnose_sensors(uint64_t duration_seconds) {
                 }
                 ++event_count;
                 std::cout << "event type=" << event.type << " value=" << event.data[0]
-                          << " label=" << pickup_value_label(event.data[0]) << " raw=["
+                          << " label=" << pickup_value_label(*pickup, event.data[0]) << " raw=["
                           << event.data[0] << ", " << event.data[1] << ", " << event.data[2]
                           << ", " << event.data[3] << "]\n";
             }

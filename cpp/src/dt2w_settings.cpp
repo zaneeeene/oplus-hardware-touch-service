@@ -3,107 +3,20 @@
 #include "oplus_touch/common.hpp"
 
 #include <array>
-#include <cerrno>
-#include <chrono>
-#include <csignal>
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 namespace oplus::touch {
 namespace {
 
 std::optional<std::string> read_settings_listing() {
-    int pipe_fds[2];
-    if (pipe2(pipe_fds, O_CLOEXEC | O_NONBLOCK) != 0) {
+    // Use the native `cmd settings` entry point instead of the `settings`
+    // shell wrapper, which is not executable from a vendor/ODM domain.
+    const auto result = run_command(
+        {"/system/bin/cmd", "settings", "--user", "current", "list", "secure"},
+        true, false, 1500);
+    if (!result.started || result.exit_code != 0) {
         return std::nullopt;
     }
-    const pid_t child = fork();
-    if (child < 0) {
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        return std::nullopt;
-    }
-    if (child == 0) {
-        // Only the reader is nonblocking. Settings must be able to emit a
-        // listing larger than the pipe capacity without losing any keys.
-        const int pipe_flags = fcntl(pipe_fds[1], F_GETFL);
-        if (pipe_flags < 0 || fcntl(pipe_fds[1], F_SETFL, pipe_flags & ~O_NONBLOCK) < 0) {
-            _exit(127);
-        }
-        const int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0 ||
-            dup2(null_fd, STDERR_FILENO) < 0 ||
-            dup2(pipe_fds[1], STDOUT_FILENO) < 0) {
-            _exit(127);
-        }
-        if (null_fd > STDERR_FILENO) {
-            close(null_fd);
-        }
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        execl("/system/bin/settings", "settings", "--user", "current", "list",
-              "secure", static_cast<char*>(nullptr));
-        _exit(127);
-    }
-
-    close(pipe_fds[1]);
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(1500);
-    std::string output;
-    int status = 0;
-    bool finished = false;
-    bool failed = false;
-    for (;;) {
-        char buffer[4096];
-        ssize_t count;
-        while ((count = read(pipe_fds[0], buffer, sizeof(buffer))) > 0) {
-            output.append(buffer, static_cast<size_t>(count));
-            if (output.size() > 256 * 1024) {
-                failed = true;
-                break;
-            }
-        }
-        if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-            failed = true;
-        }
-        const pid_t waited = waitpid(child, &status, WNOHANG);
-        if (waited == child) {
-            finished = true;
-            // A final read captures output written between read and waitpid.
-            while ((count = read(pipe_fds[0], buffer, sizeof(buffer))) > 0) {
-                output.append(buffer, static_cast<size_t>(count));
-                if (output.size() > 256 * 1024) {
-                    failed = true;
-                    break;
-                }
-            }
-            failed = failed || output.size() > 256 * 1024;
-            break;
-        }
-        if ((waited < 0 && errno != EINTR) || failed ||
-            std::chrono::steady_clock::now() >= deadline) {
-            break;
-        }
-        pollfd fd{pipe_fds[0], POLLIN, 0};
-        (void)poll(&fd, 1, 25);
-        if ((fd.revents & POLLHUP) != 0) {
-            const timespec pause{0, 25000000};
-            (void)nanosleep(&pause, nullptr);
-        }
-    }
-    close(pipe_fds[0]);
-    if (!finished) {
-        (void)kill(child, SIGKILL);
-        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
-        }
-        return std::nullopt;
-    }
-    if (failed || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        return std::nullopt;
-    }
-    return output;
+    return result.output;
 }
 
 }  // namespace

@@ -77,8 +77,11 @@ pub fn parse_dt2w_settings(listing: &str) -> Result<Dt2wSettingsSnapshot, String
 /// Android user. Drain stdout while waiting so a large secure table cannot
 /// fill the pipe and hang shutdown. Never log unrelated secure values.
 pub fn read_dt2w_settings() -> Result<Dt2wSettingsSnapshot, String> {
-    let mut child = Command::new("/system/bin/settings")
-        .args(["--user", "current", "list", "secure"])
+    // Call the native `cmd` entry point rather than the `settings` shell
+    // wrapper. The wrapper needs shell/app_process execution that a vendor or
+    // ODM daemon domain does not have.
+    let mut child = Command::new("/system/bin/cmd")
+        .args(["settings", "--user", "current", "list", "secure"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

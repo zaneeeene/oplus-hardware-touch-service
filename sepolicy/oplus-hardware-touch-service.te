@@ -14,14 +14,18 @@ init_daemon_domain(oplus_hardware_touch_service)
 #   /proc/tp_gesture   -> proc_touchpad
 allow oplus_hardware_touch_service touchfeature_device:chr_file rw_file_perms;
 allow oplus_hardware_touch_service proc_touchpad:file rw_file_perms;
+# /proc/bus/input/devices is still labeled with the generic proc type.
+allow oplus_hardware_touch_service proc:file r_file_perms;
 
 # Touchscreen evdev and the uinput wake/preview injector. AOSP labels
 # /dev/uinput as uhid_device; uinput_device is not a real topaz policy type.
+allow oplus_hardware_touch_service input_device:dir r_dir_perms;
 allow oplus_hardware_touch_service input_device:chr_file rw_file_perms;
 allow oplus_hardware_touch_service uhid_device:chr_file rw_file_perms;
 
 # Xiaomi display/doze nodes. The driver's sysfs nodes are already labelled
 # vendor_sysfs_graphics; /dev/mi_display/disp_feature is a graphics device.
+allow oplus_hardware_touch_service graphics_device:dir r_dir_perms;
 allow oplus_hardware_touch_service graphics_device:chr_file rw_file_perms;
 allow oplus_hardware_touch_service vendor_sysfs_graphics:dir r_dir_perms;
 allow oplus_hardware_touch_service vendor_sysfs_graphics:file rw_file_perms;
@@ -45,7 +49,7 @@ allow oplus_hardware_touch_service logd_socket:sock_file write;
 get_prop(oplus_hardware_touch_service, { debug_prop system_prop vendor_default_prop })
 
 # AIDL service manager and the display-panel service queried by OPlus SystemUI.
-allow oplus_hardware_touch_service servicemanager:binder call;
+allow oplus_hardware_touch_service servicemanager:binder { call transfer };
 allow oplus_hardware_touch_service oplus_hardware_touch_service_panel_service:service_manager { add find };
 allow platform_app oplus_hardware_touch_service_panel_service:service_manager find;
 allow system_app oplus_hardware_touch_service_panel_service:service_manager find;
