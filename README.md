@@ -409,13 +409,15 @@ Binder and uses `cmd power wakeup`, `cmd input keyevent`, and
 ### Verify installation
 
 ```bash
+getprop init.svc.oplus-aod-support
 getprop init.svc.oplus-touch-service
 ps -A | grep vendor.oplus.hardware.touch-V2-service
 logcat -s oplus-touch-service
 dmesg | grep -E 'avc:.*oplus_hardware_touch_service'
 ```
 
-The service is controlled with the property documented under
+`oplus-aod-support` should be `running`. `oplus-touch-service` should be
+`running` only when `vendor.touch.hal.enable=1` was set at boot. See
 [Configuration](#configuration).
 
 ## Configuration
@@ -428,13 +430,25 @@ executable, so the service does not create or read anything under
 image. Change the relevant defaults and rebuild to produce a different
 profile.
 
-The init service is deliberately long-lived because it owns evdev and uinput
-fds. It starts on `late-fs` and can be controlled with:
+The executable is split into two long-lived init services:
 
-```bash
-setprop vendor.touch.hal.enable 1
-setprop vendor.touch.hal.enable 0
+- `oplus-aod-support` (`--aod-only`) always starts on `late-fs` and owns the
+  display-panel capability service, AOD defaults, AOD doze/brightness keeper,
+  and AOD touch mode. Full-screen and all-day AOD therefore keep working even
+  when the touch HAL is disabled.
+- `oplus-touch-service` (`--touch-only`) owns gestures, DT2W, and
+  raise-to-wake. It is **boot-only opt-in**: it starts at `late-fs` only when
+  `vendor.touch.hal.enable=1` is already set at boot. Changing the property
+  later does not start or stop it, and the property is not persisted by the
+  HAL. Set it from a boot-time vendor property source (for example
+  `vendor/build.prop` or `PRODUCT_VENDOR_PROPERTIES`) before `late-fs`:
+
+```text
+vendor.touch.hal.enable=1
 ```
+
+When unset or `0`, only AOD support runs. Running the executable without
+`--aod-only`/`--touch-only` keeps the combined legacy behavior.
 
 ## Touch interfaces
 

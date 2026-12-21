@@ -22,6 +22,9 @@ pub struct TouchConfig {
     /// Dedicated Novatek/NVT double-tap switch, when exposed by the kernel.
     pub dt2w_sysfs_path: PathBuf,
 
+    /// Run only the always-on AOD support subsystem (internal init mode).
+    pub aod_only: bool,
+
     /// Enable AOD (Always On Display)
     pub enable_aod: bool,
 
@@ -281,6 +284,7 @@ impl Default for TouchConfig {
             dt2w_sysfs_path: PathBuf::from("/sys/touchscreen/double_tap"),
             touchscreen_path: PathBuf::from("/dev/input/touchscreen0"),
             dt2w_input_path: PathBuf::from("/dev/input/event3"),
+            aod_only: false,
             enable_aod: true,
             enable_dt2w: true,
             enable_gestures: true,

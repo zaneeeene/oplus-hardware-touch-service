@@ -41,8 +41,10 @@ impl TouchHal {
             &config.xiaomi_touch_path.to_string_lossy(),
         ));
         let sysfs = Arc::new(SysfsManager::new(config.sysfs.clone()));
-        if let Err(error) = sysfs.initialize().await {
-            log::debug!("sysfs initialization incomplete: {error}");
+        if !config.aod_only {
+            if let Err(error) = sysfs.initialize().await {
+                log::debug!("sysfs initialization incomplete: {error}");
+            }
         }
         let procfs = Arc::new(ProcfsTouch::new(
             &config.tp_gesture_path.to_string_lossy(),
@@ -92,16 +94,23 @@ impl TouchHal {
         }
         info!("Starting all touch services");
 
-        let initial_settings = self.read_dt2w_snapshot().await;
-        let initial_dt2w = self.resolve_dt2w(initial_settings.as_ref());
-        info!(
-            "DT2W setting: {initial_dt2w} from {}",
-            initial_settings.as_ref().map_or(
-                "compiled default (settings unavailable)",
-                Dt2wSettingsSnapshot::source
-            )
-        );
-        self.dt2w_enabled.store(initial_dt2w, Ordering::Release);
+        let initial_settings = if self.config.aod_only {
+            self.dt2w_enabled.store(false, Ordering::Release);
+            None
+        } else {
+            let settings = self.read_dt2w_snapshot().await;
+            let enabled = self.resolve_dt2w(settings.as_ref());
+            info!(
+                "DT2W setting: {enabled} from {}",
+                settings.as_ref().map_or(
+                    "compiled default (settings unavailable)",
+                    Dt2wSettingsSnapshot::source
+                )
+            );
+            self.dt2w_enabled.store(enabled, Ordering::Release);
+            settings
+        };
+        let initial_dt2w = self.dt2w_enabled.load(Ordering::Acquire);
 
         // Gestures must be installed before the AOD manager so the AOD
         // expand/collapse handler can receive events.
@@ -109,7 +118,7 @@ impl TouchHal {
             self.start_gestures().await?;
         }
 
-        if self.config.enable_aod || self.config.enable_raise_to_wake {
+        if self.config.enable_aod {
             self.start_aod().await?;
         }
 
@@ -117,20 +126,26 @@ impl TouchHal {
             self.start_raise_to_wake().await?;
         }
 
-        if let Err(error) = self.xiaomi_touch.enable_aod(self.config.enable_aod).await {
-            warn!("xiaomi-touch AOD setup skipped: {error}");
+        if self.config.enable_aod {
+            if let Err(error) = self.xiaomi_touch.enable_aod(true).await {
+                warn!("xiaomi-touch AOD setup skipped: {error}");
+            }
         }
-        if let Err(error) = self.set_dt2w(initial_dt2w).await {
-            warn!("DT2W setup skipped: {error}");
+        if !self.config.aod_only {
+            if let Err(error) = self.set_dt2w(initial_dt2w).await {
+                warn!("DT2W setup skipped: {error}");
+            }
         }
         if self.config.enable_dt2w && self.config.gestures.double_tap.enabled {
             self.start_dt2w_settings_monitor(initial_settings).await;
         }
-        if let Err(error) = self.xiaomi_touch.enable_fod(true).await {
-            debug!("xiaomi-touch FOD setup skipped: {error}");
-        }
-        if let Err(error) = self.xiaomi_touch.set_report_rate(60).await {
-            debug!("xiaomi-touch report-rate setup skipped: {error}");
+        if !self.config.aod_only {
+            if let Err(error) = self.xiaomi_touch.enable_fod(true).await {
+                debug!("xiaomi-touch FOD setup skipped: {error}");
+            }
+            if let Err(error) = self.xiaomi_touch.set_report_rate(60).await {
+                debug!("xiaomi-touch report-rate setup skipped: {error}");
+            }
         }
 
         info!("All touch services started");
@@ -154,8 +169,10 @@ impl TouchHal {
         if let Some(gesture) = self.gesture_handler.lock().await.take() {
             let _ = gesture.stop().await;
         }
-        if let Err(error) = self.set_dt2w(false).await {
-            debug!("DT2W disable skipped: {error}");
+        if !self.config.aod_only {
+            if let Err(error) = self.set_dt2w(false).await {
+                debug!("DT2W disable skipped: {error}");
+            }
         }
 
         info!("All touch services stopped");

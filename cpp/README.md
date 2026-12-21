@@ -187,12 +187,17 @@ ps -A | grep vendor.oplus.hardware.touch-V2-service
 dmesg | grep -E 'avc:.*oplus_hardware_touch_service'
 ```
 
-The service is controlled by `vendor.touch.hal.enable`:
+The executable is split into two init services:
 
-```bash
-setprop vendor.touch.hal.enable 1
-setprop vendor.touch.hal.enable 0
-```
+- `oplus-aod-support` (`--aod-only`) always runs and provides the panel
+  capability service, AOD defaults, and AOD doze/brightness support.
+- `oplus-touch-service` (`--touch-only`) provides gestures, DT2W, and
+  raise-to-wake. It is boot-only opt-in: set `vendor.touch.hal.enable=1` in a
+  boot-time vendor property source before `late-fs` to start it. Later property
+  changes do not start or stop it.
+
+Running the binary manually without either flag keeps the combined legacy
+behavior.
 
 ## Tests and diagnostics
 

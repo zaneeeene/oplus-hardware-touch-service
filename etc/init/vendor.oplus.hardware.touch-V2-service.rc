@@ -1,17 +1,30 @@
 # OPlus hardware touch service for topaz (Redmi Note 12 4G)
 #
-# The daemon is long-lived: it owns evdev/uinput readers and must not be
-# marked oneshot. It runs as root only so it can open the touch misc device,
-# /proc/tp_gesture and /dev/uinput; the SELinux domain remains the real
-# confinement boundary.
+# Split into two long-lived init services sharing one executable/domain:
+#
+# * oplus-aod-support always runs and owns the display-panel capability
+#   service, AOD defaults, AOD doze/brightness keeper, and AOD touch mode.
+#   This keeps full-screen/all-day AOD working even when the opt-in touch
+#   HAL is disabled.
+# * oplus-touch-service owns gestures, DT2W, and raise-to-wake. It is
+#   boot-only opt-in: it starts at late-fs only when
+#   vendor.touch.hal.enable=1 is already set at boot. Later property changes
+#   do not start or stop it.
 #
 # The executable uses the required HAL name
-# vendor.oplus.hardware.touch-V2-service. The init service name is kept short
-# because its init.svc.* property must fit Android's property-name limit.
+# vendor.oplus.hardware.touch-V2-service. The service names are kept short
+# because their init.svc.* properties must fit Android's property-name limit.
 # The SELinux domain is selected by init from the file_contexts entry; do not
 # hardcode seclabel here.
 
-service oplus-touch-service /vendor/bin/vendor.oplus.hardware.touch-V2-service --foreground
+service oplus-aod-support /vendor/bin/vendor.oplus.hardware.touch-V2-service --aod-only --foreground
+    class main
+    user root
+    group root system input
+    capabilities SYS_RESOURCE
+    disabled
+
+service oplus-touch-service /vendor/bin/vendor.oplus.hardware.touch-V2-service --touch-only --foreground
     class main
     user root
     group root system input
@@ -19,16 +32,15 @@ service oplus-touch-service /vendor/bin/vendor.oplus.hardware.touch-V2-service -
     disabled
 
 on late-fs
-    start oplus-touch-service
+    start oplus-aod-support
 
-on property:vendor.touch.hal.enable=1
+# Boot-only opt-in for the touch/gesture HAL.
+on late-fs && property:vendor.touch.hal.enable=1
     start oplus-touch-service
-
-on property:vendor.touch.hal.enable=0
-    stop oplus-touch-service
 
 # The Android sensor queue is owned by sensorservice in system_server. A
 # system_server crash recreates zygote and silently kills the queue; restart
-# the daemon so raise-to-wake reconnects instead of staying dead until reboot.
-on property:init.svc.zygote=restarting
+# the opt-in touch daemon so raise-to-wake reconnects instead of staying dead.
+# The property guard prevents restarting it when the user left it disabled.
+on property:init.svc.zygote=restarting && property:vendor.touch.hal.enable=1
     restart oplus-touch-service

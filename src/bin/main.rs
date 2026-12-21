@@ -20,6 +20,14 @@ struct Args {
     #[arg(short, long)]
     foreground: bool,
 
+    /// Run only the always-on AOD support subsystem
+    #[arg(long)]
+    aod_only: bool,
+
+    /// Run only the opt-in touch, DT2W, and raise-to-wake subsystem
+    #[arg(long)]
+    touch_only: bool,
+
     /// Test mode - run self tests
     #[arg(long)]
     test: bool,
@@ -48,12 +56,31 @@ async fn main() -> TouchResult<()> {
         return raise_to_wake::diagnose_sensors(args.sensor_seconds);
     }
 
+    if args.aod_only && args.touch_only {
+        return Err(oplus_hardware_touch_service::TouchError::Config(
+            "--aod-only and --touch-only cannot be used together".to_string(),
+        ));
+    }
+
     info!("OPlus hardware touch service starting...");
     info!("Device: Redmi Note 12 4G (topaz/SM6225)");
 
     // The configuration is compiled into the HAL. There is no runtime
     // config file and no writable vendor dependency.
-    let config = TouchConfig::default();
+    let mut config = TouchConfig::default();
+    if args.aod_only {
+        config.aod_only = true;
+        config.enable_gestures = false;
+        config.enable_dt2w = false;
+        config.enable_raise_to_wake = false;
+    } else if args.touch_only {
+        config.enable_aod = false;
+        config.enable_full_screen_aod = false;
+        config.enable_seamless_aod = false;
+        config.aod_keepalive.enabled = false;
+        config.aod_defaults.enabled = false;
+        config.aod_panel_service.enabled = false;
+    }
 
     if !args.foreground {
         info!("Running as a managed foreground service");

@@ -21,7 +21,9 @@ TouchHal::TouchHal(TouchConfig config)
                                              config_.gestures.double_tap.enabled)) {
     log_message(LogLevel::Info,
                 "Initializing Touch HAL for topaz (Redmi Note 12 4G)");
-    sysfs_->initialize();
+    if (!config_.aod_only) {
+        sysfs_->initialize();
+    }
 
     if (!xiaomi_touch_->is_available()) {
         log_message(LogLevel::Warn, "Continuing without /dev/xiaomi-touch");
@@ -49,7 +51,9 @@ bool TouchHal::start_all() {
     log_message(LogLevel::Info, "Starting all touch services");
 
     // Read Settings before a gesture thread can arm DT2W or deliver a wake.
-    refresh_dt2w_setting(true);
+    if (!config_.aod_only) {
+        refresh_dt2w_setting(true);
+    }
 
     // Gestures are installed first so the AOD manager can consume the same
     // double-tap stream for music/activity expansion.
@@ -60,7 +64,7 @@ bool TouchHal::start_all() {
         }
     }
 
-    if (config_.enable_aod || config_.enable_raise_to_wake) {
+    if (config_.enable_aod) {
         if (!start_aod()) {
             stop_all();
             return false;
@@ -74,20 +78,21 @@ bool TouchHal::start_all() {
         }
     }
 
-    if (!xiaomi_touch_->enable_aod(config_.enable_aod)) {
+    if (config_.enable_aod && !xiaomi_touch_->enable_aod(true)) {
         log_message(LogLevel::Warn,
                     "xiaomi-touch AOD setup skipped or rejected");
     }
-    if (!xiaomi_touch_->enable_fod(true)) {
-        log_message(LogLevel::Debug,
-                    "xiaomi-touch FOD setup skipped or rejected");
+    if (!config_.aod_only) {
+        if (!xiaomi_touch_->enable_fod(true)) {
+            log_message(LogLevel::Debug,
+                        "xiaomi-touch FOD setup skipped or rejected");
+        }
+        if (!xiaomi_touch_->set_report_rate(60)) {
+            log_message(LogLevel::Debug,
+                        "xiaomi-touch report-rate setup skipped or rejected");
+        }
+        settings_thread_ = std::thread(&TouchHal::monitor_dt2w_settings, this);
     }
-    if (!xiaomi_touch_->set_report_rate(60)) {
-        log_message(LogLevel::Debug,
-                    "xiaomi-touch report-rate setup skipped or rejected");
-    }
-
-    settings_thread_ = std::thread(&TouchHal::monitor_dt2w_settings, this);
 
     log_message(LogLevel::Info, "All touch services started");
     return true;
@@ -124,7 +129,9 @@ void TouchHal::stop_all() {
         gesture->set_event_callback({});
         gesture->stop();
     }
-    (void)set_dt2w(false);
+    if (!config_.aod_only) {
+        (void)set_dt2w(false);
+    }
 
     log_message(LogLevel::Info, "All touch services stopped");
 }

@@ -88,6 +88,7 @@ struct TouchConfig {
     // Dedicated MediaTek/Xiaomi DT2W switch; optional on other kernels.
     std::string dt2w_sysfs_path = "/sys/touchscreen/double_tap";
 
+    bool aod_only = false;
     bool enable_aod = true;
     bool enable_dt2w = true;
     bool enable_gestures = true;

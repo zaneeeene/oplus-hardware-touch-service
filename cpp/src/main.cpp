@@ -24,6 +24,8 @@ namespace {
 struct Options {
     oplus::touch::LogLevel log_level = oplus::touch::LogLevel::Info;
     bool foreground = false;
+    bool aod_only = false;
+    bool touch_only = false;
     bool test = false;
     bool diagnose_sensors = false;
     uint64_t sensor_seconds = 30;
@@ -34,6 +36,8 @@ void usage(std::ostream& output) {
         << "Usage: vendor.oplus.hardware.touch-V2-service [options]\n"
         << "  -l, --log-level off|error|warn|info|debug  Log verbosity\n"
         << "  -f, --foreground                         Run in foreground\n"
+        << "      --aod-only                           Run only AOD panel/default/doze support\n"
+        << "      --touch-only                         Run only touch, DT2W and raise-to-wake\n"
         << "      --test                               Run built-in self-tests\n"
         << "      --diagnose-sensors                   List sensors and pickup events\n"
         << "      --sensor-seconds N                   Sensor probe duration (default 30)\n"
@@ -77,6 +81,14 @@ std::optional<Options> parse_options(int argc, char** argv) {
         }
         if (argument == "-f" || argument == "--foreground") {
             options.foreground = true;
+            continue;
+        }
+        if (argument == "--aod-only") {
+            options.aod_only = true;
+            continue;
+        }
+        if (argument == "--touch-only") {
+            options.touch_only = true;
             continue;
         }
         if (argument == "--test") {
@@ -139,6 +151,10 @@ std::optional<Options> parse_options(int argc, char** argv) {
 
         std::cerr << "Unknown argument: " << argument << "\n";
         usage(std::cerr);
+        return std::nullopt;
+    }
+    if (options.aod_only && options.touch_only) {
+        std::cerr << "--aod-only and --touch-only cannot be used together\n";
         return std::nullopt;
     }
     return options;
@@ -267,5 +283,19 @@ int main(int argc, char** argv) {
             "Running as a foreground init-managed service");
     }
 
-    return run_service(oplus::touch::default_config());
+    auto config = oplus::touch::default_config();
+    if (options->aod_only) {
+        config.aod_only = true;
+        config.enable_gestures = false;
+        config.enable_dt2w = false;
+        config.enable_raise_to_wake = false;
+    } else if (options->touch_only) {
+        config.enable_aod = false;
+        config.enable_full_screen_aod = false;
+        config.enable_seamless_aod = false;
+        config.aod_keepalive.enabled = false;
+        config.aod_defaults.enabled = false;
+        config.aod_panel_service.enabled = false;
+    }
+    return run_service(config);
 }
