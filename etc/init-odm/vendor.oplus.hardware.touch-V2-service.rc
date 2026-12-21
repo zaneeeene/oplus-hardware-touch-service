@@ -8,7 +8,7 @@
 #   HAL is disabled.
 # * oplus-touch-service owns gestures, DT2W, and raise-to-wake. It is
 #   boot-only opt-in: it starts at late-fs only when
-#   vendor.touch.hal.enable=1 is already set at boot. Later property changes
+#   persist.vendor.touch.hal.enable=1 is already set at boot. Later property changes
 #   do not start or stop it.
 #
 # The executable uses the required HAL name
@@ -35,12 +35,12 @@ on late-fs
     start oplus-aod-support
 
 # Boot-only opt-in for the touch/gesture HAL.
-on late-fs && property:vendor.touch.hal.enable=1
+on late-fs && property:persist.vendor.touch.hal.enable=1
     start oplus-touch-service
 
 # The Android sensor queue is owned by sensorservice in system_server. A
 # system_server crash recreates zygote and silently kills the queue; restart
 # the opt-in touch daemon so raise-to-wake reconnects instead of staying dead.
 # The property guard prevents restarting it when the user left it disabled.
-on property:init.svc.zygote=restarting && property:vendor.touch.hal.enable=1
+on property:init.svc.zygote=restarting && property:persist.vendor.touch.hal.enable=1
     restart oplus-touch-service

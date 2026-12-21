@@ -417,7 +417,7 @@ dmesg | grep -E 'avc:.*oplus_hardware_touch_service'
 ```
 
 `oplus-aod-support` should be `running`. `oplus-touch-service` should be
-`running` only when `vendor.touch.hal.enable=1` was set at boot. See
+`running` only when `persist.vendor.touch.hal.enable=1` was set before boot. See
 [Configuration](#configuration).
 
 ## Configuration
@@ -438,17 +438,19 @@ The executable is split into two long-lived init services:
   when the touch HAL is disabled.
 - `oplus-touch-service` (`--touch-only`) owns gestures, DT2W, and
   raise-to-wake. It is **boot-only opt-in**: it starts at `late-fs` only when
-  `vendor.touch.hal.enable=1` is already set at boot. Changing the property
-  later does not start or stop it, and the property is not persisted by the
-  HAL. Set it from a boot-time vendor property source (for example
-  `vendor/build.prop` or `PRODUCT_VENDOR_PROPERTIES`) before `late-fs`:
+  `persist.vendor.touch.hal.enable=1` is set before boot. The persistent
+  property survives reboots; changing it at runtime does not start or stop the
+  service until the next reboot. Set it once with:
 
-```text
-vendor.touch.hal.enable=1
+```bash
+setprop persist.vendor.touch.hal.enable 1
+# reboot to apply; use 0 and reboot to disable
 ```
 
-When unset or `0`, only AOD support runs. Running the executable without
-`--aod-only`/`--touch-only` keeps the combined legacy behavior.
+It can also be pre-set in a boot-time vendor property source such as
+`vendor/build.prop` or `PRODUCT_VENDOR_PROPERTIES`. When unset or `0`, only
+AOD support runs. Running the executable without `--aod-only`/`--touch-only`
+keeps the combined legacy behavior.
 
 ## Touch interfaces
 

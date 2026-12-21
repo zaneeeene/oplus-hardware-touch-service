@@ -192,9 +192,10 @@ The executable is split into two init services:
 - `oplus-aod-support` (`--aod-only`) always runs and provides the panel
   capability service, AOD defaults, and AOD doze/brightness support.
 - `oplus-touch-service` (`--touch-only`) provides gestures, DT2W, and
-  raise-to-wake. It is boot-only opt-in: set `vendor.touch.hal.enable=1` in a
-  boot-time vendor property source before `late-fs` to start it. Later property
-  changes do not start or stop it.
+  raise-to-wake. It is boot-only opt-in: set
+  `persist.vendor.touch.hal.enable=1` once (it persists across reboots) and the
+  service starts on the next boot. Runtime changes do not start or stop it until
+  reboot.
 
 Running the binary manually without either flag keeps the combined legacy
 behavior.
