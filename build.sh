@@ -134,8 +134,13 @@ NDK="$(find_ndk)" || {
 export ANDROID_NDK_HOME="$NDK"
 export ANDROID_API_LEVEL="$API"
 
-if ! rustup target list --installed | grep -qx "$TARGET"; then
-    rustup target add "$TARGET"
+if command -v rustup >/dev/null 2>&1; then
+    if ! rustup target list --installed | grep -qx "$TARGET"; then
+        rustup target add "$TARGET"
+    fi
+elif [ ! -d "$(rustc --print sysroot)/lib/rustlib/$TARGET" ]; then
+    echo "Rust target $TARGET is not installed." >&2
+    exit 1
 fi
 
 cd "$ROOT"
@@ -148,8 +153,8 @@ echo "==> Building $TARGET (API $API)"
 cargo build --locked --release --target "$TARGET" --bin "$PROJECT_NAME"
 
 BIN="$ROOT/target/$TARGET/release/$PROJECT_NAME"
-file "$BIN" | grep -Eq 'ARM aarch64|AArch64'
-readelf -W -l "$BIN" | grep -q "/system/bin/linker64"
+file "$BIN" | grep -E 'ARM aarch64|AArch64' >/dev/null
+readelf -W -l "$BIN" | grep -E "/system/bin/linker64" >/dev/null
 readelf -W -l "$BIN" | grep '^  LOAD' | awk '{ if ($NF != "0x10000") exit 1 }'
 
 echo "==> Staging release files ($PARTITION)"

@@ -55,9 +55,11 @@ else
         "$RUST_SYSROOT/lib/rustlib/$HOST_TRIPLE/bin/gcc-ld/ld.lld" \
         "$RUST_SYSROOT/lib/rustlib/$HOST_TRIPLE/bin/rust-lld" \
         "$RUST_SYSROOT/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld/ld.lld" \
-        "$RUST_SYSROOT/lib/rustlib/aarch64-unknown-linux-gnu/bin/rust-lld"
+        "$RUST_SYSROOT/lib/rustlib/aarch64-unknown-linux-gnu/bin/rust-lld" \
+        "$(command -v ld.lld 2>/dev/null || true)" \
+        "$(command -v rust-lld 2>/dev/null || true)"
     do
-        if [ -x "$candidate" ]; then
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
             LLD="$candidate"
             break
         fi
@@ -79,7 +81,20 @@ emit_arg() {
     printf '%s\0' "$1" >> "$ARGS_FILE"
 }
 
-emit_arg "$ARCH_LIB/crtbegin_dynamic.o"
+SHARED=0
+for arg in "$@"; do
+    case "$arg" in
+        -shared|-Wl,-shared|-Wl,*-shared*)
+            SHARED=1
+            ;;
+    esac
+done
+
+if [ "$SHARED" = 1 ]; then
+    emit_arg "$ARCH_LIB/crtbegin_so.o"
+else
+    emit_arg "$ARCH_LIB/crtbegin_dynamic.o"
+fi
 for arg in "$@"; do
     case "$arg" in
         -nodefaultlibs|-nostartfiles|-nostdlib)
@@ -99,7 +114,11 @@ for arg in "$@"; do
             ;;
     esac
 done
-emit_arg "$ARCH_LIB/crtend_android.o"
+if [ "$SHARED" = 1 ]; then
+    emit_arg "$ARCH_LIB/crtend_so.o"
+else
+    emit_arg "$ARCH_LIB/crtend_android.o"
+fi
 
 xargs -0 "$LLD" \
     --sysroot="$SYSROOT" \

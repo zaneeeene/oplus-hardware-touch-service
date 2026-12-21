@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.24)
 
 project(oplus_hardware_touch_service_cpp
     VERSION 1.0.0
@@ -62,12 +62,30 @@ if(OPLUS_TOUCH_ANDROID)
     target_compile_options(oplus_touch_core PUBLIC
         --target=aarch64-linux-android${OPLUS_TOUCH_ANDROID_API}
         -fPIE)
+
+    # Link the NDK's static libc++ runtime explicitly. This keeps the vendor
+    # binary independent of libc++_shared.so and works with host clang drivers
+    # (including Termux clang) that otherwise default to -lc++_shared.
+    set(_android_lib_dir
+        "${CMAKE_SYSROOT}/usr/lib/aarch64-linux-android")
+    file(GLOB _unwind_candidates
+        "${CMAKE_SYSROOT}/../lib/clang/*/lib/linux/aarch64/libunwind.a")
+    list(GET _unwind_candidates 0 _android_libunwind)
+    if(NOT EXISTS "${_android_lib_dir}/libc++_static.a" OR
+       NOT EXISTS "${_android_lib_dir}/libc++abi.a" OR
+       NOT _android_libunwind OR NOT EXISTS "${_android_libunwind}")
+        message(FATAL_ERROR "Android NDK static libc++ runtime not found")
+    endif()
+    get_filename_component(_android_clang_lib_dir "${_android_libunwind}" DIRECTORY)
+    target_link_directories(oplus_touch_core PUBLIC "${_android_clang_lib_dir}")
     target_link_options(oplus_touch_core PUBLIC
         --target=aarch64-linux-android${OPLUS_TOUCH_ANDROID_API}
         -fPIE
         -pie
-        -static-libstdc++
+        -nostdlib++
         -Wl,-z,max-page-size=65536)
+    target_link_libraries(oplus_touch_core PUBLIC
+        "$<LINK_GROUP:RESCAN,${_android_lib_dir}/libc++_static.a,${_android_lib_dir}/libc++abi.a,${_android_libunwind}>")
 endif()
 
 add_executable(oplus_hardware_touch_service src/main.cpp)

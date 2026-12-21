@@ -65,7 +65,7 @@ monitor before disabling backends. A complete backend failure is retried.
 ## Requirements
 
 - Android NDK r26 or r27
-- CMake 3.20 or newer
+- CMake 3.24 or newer
 - A host-executable Clang/Clang++ with the NDK sysroot
 - `zip`, `unzip`, `file`, and `readelf`
 

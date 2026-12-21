@@ -169,8 +169,11 @@ fi
 
 echo "==> Building and running host C++ tests"
 HOST_BUILD="$BUILD_ROOT/host"
+# Host tests exercise the non-Android code paths even when the build host
+# itself is Android (Termux). On Linux this flag is harmless.
 "$CMAKE_BIN" -S "$ROOT/cpp" -B "$HOST_BUILD" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_FLAGS="-U__ANDROID__" \
     -DOPLUS_TOUCH_BUILD_TESTS=ON \
     -DOPLUS_TOUCH_ANDROID=OFF
 "$CMAKE_BIN" --build "$HOST_BUILD" --parallel
@@ -210,8 +213,8 @@ build_package() {
     "$CMAKE_BIN" --build "$build_dir" --parallel
 
     local binary="$build_dir/bin/$HAL_NAME"
-    file "$binary" | grep -Eq 'ELF 64-bit.*ARM aarch64'
-    readelf -W -l "$binary" | grep -q '/system/bin/linker64'
+    file "$binary" | grep -E 'ELF 64-bit.*ARM aarch64' >/dev/null
+    readelf -W -l "$binary" | grep -E '/system/bin/linker64' >/dev/null
     if readelf -W -l "$binary" |
         awk '$1 == "LOAD" && $NF != "0x10000" { exit 1 }'; then
         :
@@ -219,7 +222,7 @@ build_package() {
         echo "C++ binary does not use 64 KiB ELF load alignment" >&2
         return 1
     fi
-    if readelf -d "$binary" | grep -q 'libc++_shared.so'; then
+    if readelf -d "$binary" | grep -E 'libc++_shared.so' >/dev/null; then
         echo "C++ binary unexpectedly depends on libc++_shared.so" >&2
         return 1
     fi
