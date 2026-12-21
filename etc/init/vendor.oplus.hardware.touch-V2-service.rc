@@ -21,10 +21,18 @@ service oplus-touch-service /vendor/bin/vendor.oplus.hardware.touch-V2-service -
 on late-fs
     start oplus-touch-service
 
+# Canonical control property plus the vendor.hal.touch.enable alias used by
+# some ODM/vendor integrations.
 on property:vendor.touch.hal.enable=1
     start oplus-touch-service
 
 on property:vendor.touch.hal.enable=0
+    stop oplus-touch-service
+
+on property:vendor.hal.touch.enable=1
+    start oplus-touch-service
+
+on property:vendor.hal.touch.enable=0
     stop oplus-touch-service
 
 # The Android sensor queue is owned by sensorservice in system_server. A

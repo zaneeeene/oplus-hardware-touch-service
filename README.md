@@ -429,12 +429,19 @@ image. Change the relevant defaults and rebuild to produce a different
 profile.
 
 The init service is deliberately long-lived because it owns evdev and uinput
-fds. It starts on `late-fs` and can be controlled with:
+fds. It starts on `late-fs` and can be controlled with either the canonical
+property or the `vendor.hal.touch.enable` alias:
 
 ```bash
 setprop vendor.touch.hal.enable 1
 setprop vendor.touch.hal.enable 0
+# alias
+setprop vendor.hal.touch.enable 1
+setprop vendor.hal.touch.enable 0
 ```
+
+Both properties are vendor properties under `vendor_default_prop`; the daemon
+itself does not read them, Android init handles the start/stop triggers.
 
 ## Touch interfaces
 
