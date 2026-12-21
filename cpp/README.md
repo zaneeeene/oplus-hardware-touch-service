@@ -187,15 +187,11 @@ ps -A | grep vendor.oplus.hardware.touch-V2-service
 dmesg | grep -E 'avc:.*oplus_hardware_touch_service'
 ```
 
-The service is controlled by `vendor.touch.hal.enable` or its
-`vendor.hal.touch.enable` alias:
+The service is controlled by `vendor.touch.hal.enable`:
 
 ```bash
 setprop vendor.touch.hal.enable 1
 setprop vendor.touch.hal.enable 0
-# alias
-setprop vendor.hal.touch.enable 1
-setprop vendor.hal.touch.enable 0
 ```
 
 ## Tests and diagnostics

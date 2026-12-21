@@ -128,8 +128,6 @@ capture_shell service-status.txt sh -c '
     getprop init.svc.oplus-touch-service
     printf "vendor.touch.hal.enable="
     getprop vendor.touch.hal.enable
-    printf "vendor.hal.touch.enable="
-    getprop vendor.hal.touch.enable
     pidof vendor.oplus.hardware.touch-V2-service || true
     ps -A -Z | grep -E "vendor\.oplus\.hardware\.touch-V2-service|oplus-touch-service|system_server" || true
     ls -lZ /vendor/bin/vendor.oplus.hardware.touch-V2-service 2>&1 || true
