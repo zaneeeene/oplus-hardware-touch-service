@@ -32,15 +32,9 @@ constexpr uint16_t kKeyGoto = 0x0162;
 constexpr uint64_t kTapWindowMs = 350;
 constexpr uint64_t kPreviewDebounceMs = 500;
 
-#ifdef OPLUS_GESTURE_BACKLIGHT
 const std::vector<std::string> kTouchscreenNames = {
     "touchscreen", "touch screen", "nt36", "focaltech", "goodix", "fts",
 };
-#else
-const std::vector<std::string> kTouchscreenNames = {
-    "touchscreen", "touch screen", "nt36", "focaltech", "goodix",
-};
-#endif
 
 }  // namespace
 
@@ -456,11 +450,7 @@ bool GestureHandler::emit_gesture(GestureIdentity identity, int x, int y) {
 
 void GestureHandler::inject_aod_preview() {
     hold_wake_lock("oplus_hardware_touch_service_preview", 1500);
-#ifdef OPLUS_GESTURE_BACKLIGHT
-    const std::vector<std::string> command = {"/system/bin/input", "keyevent", "134"};
-#else
     const std::vector<std::string> command = {"/system/bin/cmd", "input", "keyevent", "134"};
-#endif
     CommandResult result = run_command(command, false, true);
     if (result.started && result.exit_code == 0) {
         log_message(LogLevel::Info, "Dispatched Android keycode 134 for AOD single-tap preview");
@@ -605,20 +595,12 @@ bool panel_backlight_is_zero() {
 
 bool gesture_screen_is_off_or_doze() {
     const ScreenState state = read_screen_state();
-#ifdef OPLUS_GESTURE_BACKLIGHT
     return screen_is_off_or_doze(state) || panel_backlight_is_zero();
-#else
-    return screen_is_off_or_doze(state);
-#endif
 }
 
 bool gesture_screen_is_awake() {
     const ScreenState state = read_screen_state();
-#ifdef OPLUS_GESTURE_BACKLIGHT
     return screen_is_on(state) && !panel_backlight_is_zero();
-#else
-    return screen_is_on(state);
-#endif
 }
 
 }  // namespace oplus::touch

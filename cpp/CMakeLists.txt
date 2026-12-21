@@ -5,8 +5,9 @@ project(oplus_hardware_touch_service_cpp
     DESCRIPTION "C++20 OPlus touch HAL for topaz/SM6225"
     LANGUAGES CXX)
 
+# Deprecated no-op: the FTS/backlight gesture behavior is always enabled.
 option(OPLUS_TOUCH_BACKLIGHT
-    "Enable the FTS/backlight gesture backend" OFF)
+    "Deprecated compatibility option; backlight gesture features are always enabled" OFF)
 option(OPLUS_TOUCH_BUILD_TESTS
     "Build host-side logic tests" ON)
 option(OPLUS_TOUCH_ANDROID
@@ -55,10 +56,6 @@ target_compile_options(oplus_touch_core PRIVATE
     -Wall
     -Wextra
     -Wpedantic)
-
-if(OPLUS_TOUCH_BACKLIGHT)
-    target_compile_definitions(oplus_touch_core PUBLIC OPLUS_GESTURE_BACKLIGHT=1)
-endif()
 
 if(OPLUS_TOUCH_ANDROID)
     target_link_libraries(oplus_touch_core PUBLIC log)

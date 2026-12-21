@@ -79,14 +79,7 @@ From the repository root:
 
 ```bash
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
-./cpp-build.sh --variant both
-```
-
-Build one gesture backend:
-
-```bash
-./cpp-build.sh --variant stable
-./cpp-build.sh --variant backlight
+./cpp-build.sh
 ```
 
 Environment overrides:
@@ -104,42 +97,25 @@ CPP_OUT_DIR                            output root, default build/cpp/out
 and `/odm/etc/init` under a separate output directory.
 
 The script performs a host build first, runs the C++ logic tests and the
-executable self-test, cross-compiles the requested Android variants, checks
-the ELF type, interpreter, load alignment, and shared-library dependencies,
-then creates the vendor ZIP and SHA-256 checksums.
+executable self-test, cross-compiles the Android target, checks the ELF type,
+interpreter, load alignment, and shared-library dependencies, then creates the
+vendor ZIP and SHA-256 checksums.
 
 The C++ build does not modify `target/` or the Rust output under `build/out/`.
 
-## Stable and backlight variants
+## Gesture backend
 
-The common behavior is identical. The variants differ only in touchscreen
-discovery and AOD-preview dispatch:
-
-| Behavior | `stable` | `backlight` |
-| --- | --- | --- |
-| Common touchscreen names | Yes | Yes |
-| `fts`/FocalTech name discovery | No | Yes |
-| `panel0-backlight` fallback when tracing says ON | No | Yes |
-| AOD preview command | `cmd input keyevent 134` | `/system/bin/input keyevent 134` |
-
-Use `stable` unless the target panel needs the FTS/backlight fallback.
+The default backend includes common and FTS/FocalTech touchscreen discovery,
+the `panel0-backlight` screen-off fallback when `debug.tracing.screen_state`
+still reports ON, and AOD-preview dispatch through
+`/system/bin/cmd input keyevent 134` with a uinput KEY_F4 fallback.
 
 ## Outputs
-
-Stable:
 
 ```text
 build/cpp/out/vendor.oplus.hardware.touch-V2-service
 build/cpp/out/oplus-hardware-touch-service-cpp-vendor.zip
 build/cpp/out/oplus-hardware-touch-service-cpp-SHA256SUMS
-```
-
-Backlight:
-
-```text
-build/cpp/out/backlight-gesture/vendor.oplus.hardware.touch-V2-service
-build/cpp/out/backlight-gesture/oplus-hardware-touch-service-cpp-backlight-gesture-vendor.zip
-build/cpp/out/backlight-gesture/oplus-hardware-touch-service-cpp-backlight-gesture-SHA256SUMS
 ```
 
 Each vendor ZIP contains exactly:
@@ -237,10 +213,13 @@ su -c '/vendor/bin/vendor.oplus.hardware.touch-V2-service \
 The probe uses the daemon's sensor selection rules, prints each sensor's
 reporting mode, and re-arms one-shot sensors so repeated lifts can be checked.
 Only events with the selected sensor's type and handle are accepted. The
-daemon wakes for finite pickup value `1.0` while off/dozing. Recognized Xiaomi
-vendor sensors also stay available while on: a value `1.0` followed by `2.0`
-can request sleep. Initial or repeated `2.0` cannot sleep the device. Both
-actions share `oplus_customize_gesture_wake_up_arouse`; there is no new toggle.
+daemon treats finite `1.0` as pickup and `2.0` as lowered for the Qualcomm
+`xiaomi.sensor.pickup` sensor, and reverses that mapping for MediaTek's
+`xiaomi pick up sensor` (`2.0` pickup, `1.0` lowered). Recognized vendor
+sensors also stay available while on: an observed pickup followed by the
+lowering value can request sleep. Initial or repeated lowering values cannot
+sleep the device. Both actions share `oplus_customize_gesture_wake_up_arouse`;
+there is no new toggle.
 Standard Android pickup sensors never request sleep, and vendor lowering
 requires the hardware to actually emit both states. One-shot triggers skip the startup state grace period; special-trigger
 sensors retain that grace period to suppress their initial state report.
@@ -261,7 +240,7 @@ verification is still required before treating a ROM build as supported.
 
 ## Verification status
 
-Host tests and both AArch64 cross-builds are automated by `cpp-build.sh`.
+Host tests and the AArch64 cross-build are automated by `cpp-build.sh`.
 Hardware behavior cannot be verified by a host build. In particular, verify
 DT2W, single-tap AOD preview, classic/static AOD brightness, panoramic
 full-screen all-day AOD, panel feature discovery, and raise-to-wake on the

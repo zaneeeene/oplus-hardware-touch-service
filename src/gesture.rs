@@ -35,7 +35,6 @@ const KEY_GOTO: c_ushort = 0x0162;
 const TAP_WINDOW_MS: u64 = 350;
 const PREVIEW_DEBOUNCE_MS: u64 = 500;
 
-#[cfg(feature = "gesture-backlight")]
 const TOUCHSCREEN_NAMES: &[&str] = &[
     "touchscreen",
     "touch screen",
@@ -44,8 +43,6 @@ const TOUCHSCREEN_NAMES: &[&str] = &[
     "goodix",
     "fts",
 ];
-#[cfg(not(feature = "gesture-backlight"))]
-const TOUCHSCREEN_NAMES: &[&str] = &["touchscreen", "touch screen", "nt36", "focaltech", "goodix"];
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -732,7 +729,6 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-#[cfg(feature = "gesture-backlight")]
 fn panel_backlight_is_zero() -> bool {
     std::fs::read_to_string("/sys/class/backlight/panel0-backlight/brightness")
         .ok()
@@ -740,40 +736,18 @@ fn panel_backlight_is_zero() -> bool {
         .is_some_and(|brightness| brightness == 0)
 }
 
-#[cfg(feature = "gesture-backlight")]
 fn screen_is_off_or_doze(state: ScreenState) -> bool {
     state.is_screen_off_or_doze() || panel_backlight_is_zero()
 }
 
-#[cfg(not(feature = "gesture-backlight"))]
-fn screen_is_off_or_doze(state: ScreenState) -> bool {
-    state.is_screen_off_or_doze()
-}
-
-#[cfg(feature = "gesture-backlight")]
 fn screen_is_awake(state: ScreenState) -> bool {
     state.is_on() && !panel_backlight_is_zero()
 }
 
-#[cfg(not(feature = "gesture-backlight"))]
-fn screen_is_awake(state: ScreenState) -> bool {
-    state.is_on()
-}
-
 fn aod_preview_command() -> Command {
-    #[cfg(feature = "gesture-backlight")]
-    {
-        let mut command = Command::new("/system/bin/input");
-        command.args(["keyevent", "134"]);
-        command
-    }
-
-    #[cfg(not(feature = "gesture-backlight"))]
-    {
-        let mut command = Command::new("/system/bin/cmd");
-        command.args(["input", "keyevent", "134"]);
-        command
-    }
+    let mut command = Command::new("/system/bin/cmd");
+    command.args(["input", "keyevent", "134"]);
+    command
 }
 
 #[cfg(test)]
@@ -847,11 +821,9 @@ mod tests {
     }
 
     #[test]
-    fn selected_gesture_backend_uses_expected_touchscreen_names() {
-        assert!(TOUCHSCREEN_NAMES.contains(&"goodix"));
-        assert_eq!(
-            TOUCHSCREEN_NAMES.contains(&"fts"),
-            cfg!(feature = "gesture-backlight")
-        );
+    fn touchscreen_discovery_includes_common_and_fts_names() {
+        for expected in ["touchscreen", "nt36", "focaltech", "goodix", "fts"] {
+            assert!(TOUCHSCREEN_NAMES.contains(&expected));
+        }
     }
 }

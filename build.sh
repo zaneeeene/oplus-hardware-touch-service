@@ -8,23 +8,20 @@ TARGET="aarch64-linux-android"
 API="${ANDROID_API_LEVEL:-30}"
 PROJECT_NAME="oplus-hardware-touch-service"
 HAL_NAME="vendor.oplus.hardware.touch-V2-service"
-GESTURE_VARIANT="${GESTURE_VARIANT:-stable}"
 PARTITION="${PARTITION:-vendor}"
+# Deprecated: the backlight gesture behavior is always enabled. Accepted for
+# compatibility with older release/CI invocations.
+GESTURE_VARIANT="${GESTURE_VARIANT:-stable}"
 
 usage() {
     cat <<'EOF'
-Usage: ./build.sh [--gesture-variant stable|backlight] [--partition vendor|odm]
-
-Gesture backends:
-  stable     Default touchscreen discovery and AOD preview path.
-  backlight  Shipped root-gesture variant: adds FTS discovery, panel0
-             backlight screen-off fallback, and direct input key injection.
+Usage: ./build.sh [--partition vendor|odm]
 
 Partitions:
   vendor     Install under vendor/bin and vendor/etc/init (default).
   odm        Install under odm/bin and odm/etc/init.
 
-The GESTURE_VARIANT and PARTITION environment variables are also supported.
+The PARTITION environment variable is also supported.
 EOF
 }
 
@@ -69,16 +66,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$GESTURE_VARIANT" in
-    stable)
-        FEATURE_ARGS=()
-        ARTIFACT_SUFFIX=""
-        OUTPUT_SUBDIR=""
-        ;;
-    backlight)
-        FEATURE_ARGS=(--features gesture-backlight)
-        ARTIFACT_SUFFIX="-backlight-gesture"
-        OUTPUT_SUBDIR="/backlight-gesture"
-        ;;
+    stable|backlight) ;;
     *)
         echo "Unsupported gesture variant: $GESTURE_VARIANT" >&2
         usage >&2
@@ -86,19 +74,21 @@ case "$GESTURE_VARIANT" in
         ;;
 esac
 
+ARTIFACT_SUFFIX=""
+OUTPUT_SUBDIR=""
+
 case "$PARTITION" in
-    vendor|odm) ;;
+    vendor) ;;
+    odm)
+        OUTPUT_SUBDIR="/odm"
+        ARTIFACT_SUFFIX="-odm"
+        ;;
     *)
         echo "Unsupported partition: $PARTITION" >&2
         usage >&2
         exit 2
         ;;
 esac
-
-if [[ "$PARTITION" == "odm" ]]; then
-    OUTPUT_SUBDIR="${OUTPUT_SUBDIR}/odm"
-    ARTIFACT_SUFFIX="${ARTIFACT_SUFFIX}-odm"
-fi
 
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
 DEFAULT_OUT_DIR="${BUILD_DIR}/out${OUTPUT_SUBDIR}"
@@ -150,12 +140,12 @@ fi
 
 cd "$ROOT"
 
-echo "==> Checking formatting and tests (gesture variant: $GESTURE_VARIANT)"
+echo "==> Checking formatting and tests"
 cargo fmt --all -- --check
-cargo test --locked --all-targets "${FEATURE_ARGS[@]}"
+cargo test --locked --all-targets
 
-echo "==> Building $TARGET (API $API, gesture variant: $GESTURE_VARIANT)"
-cargo build --locked --release --target "$TARGET" --bin "$PROJECT_NAME" "${FEATURE_ARGS[@]}"
+echo "==> Building $TARGET (API $API)"
+cargo build --locked --release --target "$TARGET" --bin "$PROJECT_NAME"
 
 BIN="$ROOT/target/$TARGET/release/$PROJECT_NAME"
 file "$BIN" | grep -Eq 'ARM aarch64|AArch64'
@@ -214,7 +204,6 @@ fi
 ) > "$SUMS_OUT"
 
 echo
-echo "Gesture variant: $GESTURE_VARIANT"
 echo "Partition:       $PARTITION"
 echo "Android binary: $BIN"
 echo "Release binary: $BIN_OUT"

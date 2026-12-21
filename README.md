@@ -32,10 +32,9 @@ only as an ABI reference; no other device kernel tree is touched.
   the working raise-to-wake injection instead of relying on a raw
   `KEY_WAKEUP`. The request is checked after 250 ms and retried once if the
   panel is still off/dozing; uinput remains a command-failure fallback.
-- Provides a selectable `backlight` gesture backend for panels that need FTS
-  touchscreen discovery, a direct `panel0-backlight` screen-off check, and the
-  `/system/bin/input keyevent 134` AOD-preview path. The default `stable`
-  backend is unchanged.
+- Uses FTS/FocalTech touchscreen discovery, a direct `panel0-backlight`
+  screen-off fallback, and native `/system/bin/cmd input keyevent 134`
+  AOD-preview dispatch in the single default gesture backend.
 - Suppresses the DT2S immediate-rewake race: a tap sequence that starts while
   the display is awake cannot inject a wake key after the framework turns the
   display off.
@@ -56,12 +55,18 @@ only as an ABI reference; no other device kernel tree is touched.
   marker is `oplus_touch_hal_aod_defaults_v3`; older builds with a stale marker
   automatically apply the corrected profile once.
 - Discovers Qualcomm/Xiaomi and MediaTek pickup sensors through Android's
-  sensor manager, including the standard Android pick-up gesture. It follows
-  the reference `oplus-hardware-raise2wake` activation cycle and uses
-  `/system/bin/cmd power wakeup 0` with a uinput fallback.
-- Uses the same raise-to-wake switch for put-down-to-sleep on supported
-  Qualcomm/MediaTek Xiaomi vendor sensors that report pickup/lowering states.
-  The standard Android pickup fallback remains wake-only.
+  sensor manager, including the standard Android pick-up gesture. Wake-up
+  sensor variants are preferred so events still arrive while the AP is
+  suspended. It follows the reference `oplus-hardware-raise2wake` activation
+  cycle and uses `/system/bin/cmd power wakeup 0` with a uinput fallback.
+- Uses the same raise-to-wake switch for put-down-to-sleep on supported Xiaomi
+  vendor sensors that report pickup/lowering states. MediaTek's
+  `xiaomi pick up sensor` uses inverted state values (`2.0` pickup, `1.0`
+  lowered) compared with the Qualcomm Xiaomi hub (`1.0` pickup, `2.0`
+  lowered). The standard Android pickup fallback remains wake-only.
+- Reads Settings through the native `/system/bin/cmd settings` entry point
+  instead of the `settings` shell wrapper, so DT2W and raise-to-wake setting
+  probes work from a confined vendor/ODM daemon domain.
 
 ## Build outputs
 
@@ -72,15 +77,6 @@ target/aarch64-linux-android/release/oplus-hardware-touch-service
 build/out/vendor.oplus.hardware.touch-V2-service
 build/out/oplus-hardware-touch-service-vendor.zip
 build/out/oplus-hardware-touch-service-SHA256SUMS
-```
-
-The optional backlight gesture backend is written to a separate directory so
-it cannot overwrite the default build:
-
-```text
-build/out/backlight-gesture/vendor.oplus.hardware.touch-V2-service
-build/out/backlight-gesture/oplus-hardware-touch-service-backlight-gesture-vendor.zip
-build/out/backlight-gesture/oplus-hardware-touch-service-backlight-gesture-SHA256SUMS
 ```
 
 Inside the release ZIP, files are arranged as:
@@ -110,10 +106,6 @@ or remove any Rust artifact:
 build/cpp/out/vendor.oplus.hardware.touch-V2-service
 build/cpp/out/oplus-hardware-touch-service-cpp-vendor.zip
 build/cpp/out/oplus-hardware-touch-service-cpp-SHA256SUMS
-
-build/cpp/out/backlight-gesture/vendor.oplus.hardware.touch-V2-service
-build/cpp/out/backlight-gesture/oplus-hardware-touch-service-cpp-backlight-gesture-vendor.zip
-build/cpp/out/backlight-gesture/oplus-hardware-touch-service-cpp-backlight-gesture-SHA256SUMS
 ```
 
 The C++ source, architecture, and build details are documented in
@@ -127,21 +119,13 @@ export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
 ./build.sh
 ```
 
-Build the optional backlight gesture backend instead:
+To package the payload for the ODM partition instead of vendor:
 
 ```bash
-./build.sh --gesture-variant backlight
+./build.sh --partition odm
 ```
 
-The equivalent environment form is:
-
-```bash
-GESTURE_VARIANT=backlight ./build.sh
-```
-
-`./build.sh --help` lists both variants. The choice maps to the
-`gesture-backlight` Cargo feature, which changes only the touchscreen name
-list, screen-off fallback, and AOD-preview command path.
+The equivalent environment form is `PARTITION=odm ./build.sh`.
 
 The script checks formatting, runs all tests, cross-builds the Android target,
 verifies the ELF interpreter and page alignment, packages the HAL binary,
@@ -156,30 +140,23 @@ Linux hosts and conventional x86_64 GitHub runners are supported.
 ```bash
 cd oplus-hardware-touch-service
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
-./cpp-build.sh --variant both
+./cpp-build.sh
 ```
 
-Build only one backend when required:
-
-```bash
-./cpp-build.sh --variant stable
-./cpp-build.sh --variant backlight
-```
+Use `./cpp-build.sh --partition odm` to package the ODM payload.
 
 `cpp-build.sh` locates the NDK and a host-executable Clang automatically, or
 accepts `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `CPP_CLANG`, and
 `CPP_CLANGXX`. It supports an AArch64 Linux host as well as a conventional
 x86_64 host. The script runs the host logic tests and executable self-test,
-cross-builds both requested variants, verifies the Android ELF properties,
+cross-builds the Android target, verifies the Android ELF properties,
 packages the three-file vendor ZIP, and writes SHA-256 checksums.
-
-The C++ stable and backlight backends intentionally use separate output
-directories. Selecting `both` does not overwrite the stable binary or ZIP.
 
 ## Repository layout
 
 ```text
-etc/init/               Android init service
+etc/init/               Android init service (vendor payload)
+etc/init-odm/           Android init service (ODM payload)
 kernel/                 Optional kernel-interface reference stubs
 sepolicy/               SELinux policy and file/service contexts
 src/                    Rust daemon, compiled-in defaults, and HAL implementation
@@ -228,7 +205,18 @@ adb shell chmod 0644 /vendor/etc/init/vendor.oplus.hardware.touch-V2-service.rc
 adb reboot
 ```
 
-The init `.rc` must be present before boot so Android init parses the service.
+For an ODM payload (`--partition odm`), merge the ZIP's `odm/` directory
+instead:
+
+```text
+/odm/bin/vendor.oplus.hardware.touch-V2-service        root:root 0755
+/odm/etc/init/vendor.oplus.hardware.touch-V2-service.rc root:root 0644
+```
+
+In both cases the matching `file_contexts` entry and the SELinux policy below
+must be present in the ROM; simply copying the binary and `.rc` into an
+enforcing vendor/ODM image leaves the service unable to start or access its
+devices. The `.rc` file must exist before boot so Android init parses it.
 Pushing the files into a running system is not enough by itself.
 
 The AOSP prebuilt recipe is included in the source repository as `Android.mk`.
@@ -649,7 +637,7 @@ Standard pickup type/payload semantics follow the
 and MediaTek's
 [pickup driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/evergo-r-oss/drivers/misc/mediatek/sensors-1.0/situation/pickup_gesture/pickup_gesture.c).
 
-Validation covers both gesture build variants and simulated sensor probes in
+Validation covers both implementations and simulated sensor probes in
 Rust and C++: MediaTek vendor pickup with inverted values, repeated Android one-shot delivery,
 default-only discovery, and rejection of unrelated tilt sensors. A live
 MT6833 probe discovered and enabled the wake-up `xiaomi pick up sensor`

@@ -7,21 +7,16 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_NAME="oplus-hardware-touch-service"
 HAL_NAME="vendor.oplus.hardware.touch-V2-service"
 API="${ANDROID_API_LEVEL:-30}"
-VARIANT="${CPP_GESTURE_VARIANT:-stable}"
 PARTITION="${CPP_PARTITION:-${PARTITION:-vendor}}"
+# Deprecated: the backlight gesture behavior is always enabled.
+VARIANT="${CPP_GESTURE_VARIANT:-stable}"
 BUILD_ROOT="${CPP_BUILD_DIR:-$ROOT/build/cpp}"
 OUT_ROOT="${CPP_OUT_DIR:-$BUILD_ROOT/out}"
 INIT_RC="$ROOT/etc/init/$HAL_NAME.rc"
 
 usage() {
     cat <<'EOF'
-Usage: ./cpp-build.sh [--variant stable|backlight|both] [--partition vendor|odm]
-
-C++ gesture backends:
-  stable     Standard touchscreen discovery and cmd input preview path.
-  backlight  Adds FTS discovery, panel0-backlight screen-off fallback, and
-             the direct /system/bin/input keyevent 134 preview path.
-  both       Build stable and backlight into separate output directories.
+Usage: ./cpp-build.sh [--partition vendor|odm]
 
 Partitions:
   vendor     Install under vendor/bin and vendor/etc/init (default).
@@ -31,7 +26,6 @@ Environment:
   ANDROID_NDK_HOME / ANDROID_NDK_ROOT  Android NDK r26/r27 location
   CPP_CLANG / CPP_CLANGXX              Host-executable Clang compilers
   ANDROID_API_LEVEL                    Target API (default: 30)
-  CPP_GESTURE_VARIANT                  Default variant when no option is given
   PARTITION / CPP_PARTITION            Default partition when no option is given
 EOF
 }
@@ -76,19 +70,19 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-case "$VARIANT" in
-    stable|backlight|both) ;;
+case "$PARTITION" in
+    vendor|odm) ;;
     *)
-        echo "Unsupported C++ gesture variant: $VARIANT" >&2
+        echo "Unsupported partition: $PARTITION" >&2
         usage >&2
         exit 2
         ;;
 esac
 
-case "$PARTITION" in
-    vendor|odm) ;;
+case "$VARIANT" in
+    stable|backlight|both) ;;
     *)
-        echo "Unsupported partition: $PARTITION" >&2
+        echo "Unsupported C++ gesture variant: $VARIANT" >&2
         usage >&2
         exit 2
         ;;
@@ -183,12 +177,9 @@ HOST_BUILD="$BUILD_ROOT/host"
 ctest --test-dir "$HOST_BUILD" --output-on-failure
 "$HOST_BUILD/bin/$HAL_NAME" --test
 
-build_variant() {
-    local variant="$1"
-    local feature="OFF"
-    local output_subdir=""
+build_package() {
     local artifact_suffix="-cpp"
-    local build_dir="$BUILD_ROOT/build-$variant"
+    local build_dir="$BUILD_ROOT/build"
     local out_dir="$OUT_ROOT"
     local zip_out
     local bin_out
@@ -196,12 +187,6 @@ build_variant() {
     local stage
     local init_rc="$INIT_RC"
 
-    if [[ "$variant" == "backlight" ]]; then
-        feature="ON"
-        output_subdir="/backlight-gesture"
-        artifact_suffix="-cpp-backlight-gesture"
-        out_dir="$OUT_ROOT/backlight-gesture"
-    fi
     if [[ "$PARTITION" == "odm" ]]; then
         out_dir="$out_dir/odm"
         artifact_suffix="${artifact_suffix}-odm"
@@ -212,7 +197,7 @@ build_variant() {
     bin_out="$out_dir/$HAL_NAME"
     sums_out="$out_dir/${PROJECT_NAME}${artifact_suffix}-SHA256SUMS"
 
-    echo "==> Building C++ $variant HAL for Android API $API"
+    echo "==> Building C++ HAL for Android API $API"
     "$CMAKE_BIN" -S "$ROOT/cpp" -B "$build_dir" \
         -DCMAKE_TOOLCHAIN_FILE="$ROOT/cpp/cmake/android-aarch64-clang.cmake" \
         -DANDROID_NDK_ROOT="$NDK" \
@@ -221,7 +206,6 @@ build_variant() {
         -DANDROID_API_LEVEL="$API" \
         -DOPLUS_TOUCH_ANDROID=ON \
         -DOPLUS_TOUCH_BUILD_TESTS=OFF \
-        -DOPLUS_TOUCH_BACKLIGHT="$feature" \
         -DCMAKE_BUILD_TYPE=Release
     "$CMAKE_BIN" --build "$build_dir" --parallel
 
@@ -232,11 +216,11 @@ build_variant() {
         awk '$1 == "LOAD" && $NF != "0x10000" { exit 1 }'; then
         :
     else
-        echo "$variant binary does not use 64 KiB ELF load alignment" >&2
+        echo "C++ binary does not use 64 KiB ELF load alignment" >&2
         return 1
     fi
     if readelf -d "$binary" | grep -q 'libc++_shared.so'; then
-        echo "$variant binary unexpectedly depends on libc++_shared.so" >&2
+        echo "C++ binary unexpectedly depends on libc++_shared.so" >&2
         return 1
     fi
 
@@ -269,7 +253,7 @@ build_variant() {
             sort
     )"
     if [[ "$actual" != "$expected" ]]; then
-        echo "$variant ZIP contains unexpected or missing files:" >&2
+        echo "C++ ZIP contains unexpected or missing files:" >&2
         diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
         return 1
     fi
@@ -282,7 +266,6 @@ build_variant() {
     ) > "$sums_out"
 
     echo
-    echo "C++ gesture variant: $variant"
     echo "Partition:           $PARTITION"
     echo "Android binary:     $binary"
     echo "Vendor binary:      $bin_out"
@@ -292,9 +275,4 @@ build_variant() {
     echo
 }
 
-if [[ "$VARIANT" == "both" ]]; then
-    build_variant stable
-    build_variant backlight
-else
-    build_variant "$VARIANT"
-fi
+build_package

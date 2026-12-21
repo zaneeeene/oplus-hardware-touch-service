@@ -39,6 +39,5 @@ debug = true
 strip = false
 
 [features]
-default = ["vendor"]
-vendor = []
+# Legacy no-op: the backlight gesture behavior is always enabled.
 gesture-backlight = []
