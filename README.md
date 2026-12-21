@@ -278,9 +278,30 @@ This is a vendor service context, normally placed in
 
 ### Required SELinux policy
 
-Merge this policy into the device vendor policy. It assumes the standard
-topaz labels listed below; adapt the device-label rules if your ROM uses
-different existing labels.
+Two forms are provided:
+
+- `sepolicy/oplus-hardware-touch-service.cil` is the actual CIL snippet to
+  append to the vendor image's `/vendor/etc/selinux/vendor_sepolicy.cil`.
+  It targets vendor policy version `33.0` (`_33_0` type suffix). If
+  `/vendor/etc/selinux/plat_sepolicy_vers.txt` is different, replace every
+  `_33_0` suffix with the matching version suffix. Append `file_contexts` and
+  `service_contexts` to `vendor_file_contexts` and `vendor_service_contexts`
+  as well.
+- `sepolicy/oplus-hardware-touch-service.te` is the equivalent source policy
+  for ROM source builds with `BOARD_VENDOR_SEPOLICY_DIRS`.
+
+For a direct vendor image/repack workflow:
+
+```bash
+cat sepolicy/oplus-hardware-touch-service.cil >> /vendor/etc/selinux/vendor_sepolicy.cil
+cat sepolicy/oplus-hardware-touch-service-file_contexts >> /vendor/etc/selinux/vendor_file_contexts
+cat sepolicy/oplus-hardware-touch-service-service_contexts >> /vendor/etc/selinux/vendor_service_contexts
+```
+
+The source policy assumes the standard topaz labels listed below; adapt the
+device-label rules if your ROM uses different existing labels.
+
+Source-policy equivalent for ROM source builds:
 
 ```te
 type oplus_hardware_touch_service, domain;

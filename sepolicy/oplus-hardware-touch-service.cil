@@ -1,0 +1,137 @@
+; OPlus Hardware Touch Service SELinux CIL for direct vendor_sepolicy.cil use.
+;
+; Append this file to the target vendor image's
+; /vendor/etc/selinux/vendor_sepolicy.cil (for example before repacking vendor).
+; It targets platform/vendor policy version 33.0, matching the _33_0 suffix on
+; platform types used by the target sm6225 vendor image.
+;
+; If /vendor/etc/selinux/plat_sepolicy_vers.txt reports a different version
+; (for example 32.0, 34.0), replace every _33_0 suffix below with the matching
+; _<major>_<minor> suffix. Vendor-defined types (touchfeature_device,
+; proc_touchpad, vendor_sysfs_graphics, vendor_sysfs_touch) have no suffix.
+;
+; Also append sepolicy/oplus-hardware-touch-service-file_contexts to
+; /vendor/etc/selinux/vendor_file_contexts and
+; sepolicy/oplus-hardware-touch-service-service_contexts to
+; /vendor/etc/selinux/vendor_service_contexts.
+
+; ---------------------------------------------------------------------------
+; Domain, executable type, and display-panel AIDL service type
+; ---------------------------------------------------------------------------
+(type oplus_hardware_touch_service)
+(roletype object_r oplus_hardware_touch_service)
+(typeattributeset domain (oplus_hardware_touch_service))
+
+(type oplus_hardware_touch_service_exec)
+(roletype object_r oplus_hardware_touch_service_exec)
+(typeattributeset file_type (oplus_hardware_touch_service_exec))
+(typeattributeset exec_type (oplus_hardware_touch_service_exec))
+(typeattributeset vendor_file_type (oplus_hardware_touch_service_exec))
+
+(type oplus_hardware_touch_service_panel_service)
+(roletype object_r oplus_hardware_touch_service_panel_service)
+(typeattributeset service_manager_type (oplus_hardware_touch_service_panel_service))
+(typeattributeset hal_service_type (oplus_hardware_touch_service_panel_service))
+(typeattributeset protected_service (oplus_hardware_touch_service_panel_service))
+
+; ---------------------------------------------------------------------------
+; init -> daemon transition (expanded init_daemon_domain)
+; ---------------------------------------------------------------------------
+(allow init_33_0 oplus_hardware_touch_service_exec (file (read getattr map execute open)))
+(allow init_33_0 oplus_hardware_touch_service (process (transition)))
+(allow oplus_hardware_touch_service oplus_hardware_touch_service_exec (file (read getattr map execute open entrypoint)))
+(dontaudit init_33_0 oplus_hardware_touch_service (process (noatsecure)))
+(allow init_33_0 oplus_hardware_touch_service (process (siginh rlimitinh)))
+(typetransition init_33_0 oplus_hardware_touch_service_exec process oplus_hardware_touch_service)
+
+; ---------------------------------------------------------------------------
+; Touch driver interfaces and input devices
+; ---------------------------------------------------------------------------
+(allow oplus_hardware_touch_service touchfeature_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow oplus_hardware_touch_service proc_touchpad (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow oplus_hardware_touch_service proc_33_0 (file (ioctl read getattr lock map open watch watch_reads)))
+
+(allow oplus_hardware_touch_service input_device_33_0 (dir (open getattr read search ioctl lock watch watch_reads)))
+(allow oplus_hardware_touch_service input_device_33_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow oplus_hardware_touch_service uhid_device_33_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+
+; ---------------------------------------------------------------------------
+; Xiaomi mi_display doze/DCS and optional /sys/class/touch nodes
+; ---------------------------------------------------------------------------
+(allow oplus_hardware_touch_service graphics_device_33_0 (dir (open getattr read search ioctl lock watch watch_reads)))
+(allow oplus_hardware_touch_service graphics_device_33_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+
+(allow oplus_hardware_touch_service vendor_sysfs_graphics (dir (open getattr read search ioctl lock watch watch_reads)))
+(allow oplus_hardware_touch_service vendor_sysfs_graphics (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow oplus_hardware_touch_service vendor_sysfs_graphics (lnk_file (getattr open read ioctl lock map watch watch_reads)))
+
+(allow oplus_hardware_touch_service vendor_sysfs_touch (dir (open getattr read search ioctl lock watch watch_reads)))
+(allow oplus_hardware_touch_service vendor_sysfs_touch (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow oplus_hardware_touch_service vendor_sysfs_touch (lnk_file (getattr open read ioctl lock map watch watch_reads)))
+
+; ---------------------------------------------------------------------------
+; Wake lock, logging, and readable properties
+; ---------------------------------------------------------------------------
+(allow oplus_hardware_touch_service sysfs_wake_lock_33_0 (file (ioctl read write getattr lock append map open watch watch_reads)))
+
+(allow oplus_hardware_touch_service oplus_hardware_touch_service (unix_stream_socket (create ioctl read getattr write setattr lock append bind connect getopt setopt shutdown map listen accept)))
+(allow oplus_hardware_touch_service logd_33_0 (unix_stream_socket (connectto)))
+(allow oplus_hardware_touch_service logd_socket_33_0 (sock_file (write)))
+
+(allow oplus_hardware_touch_service debug_prop_33_0 (file (read getattr map open)))
+(allow oplus_hardware_touch_service system_prop_33_0 (file (read getattr map open)))
+(allow oplus_hardware_touch_service vendor_default_prop_33_0 (file (read getattr map open)))
+
+; ---------------------------------------------------------------------------
+; Binder service registration and SystemUI/system_server discovery
+; ---------------------------------------------------------------------------
+(allow oplus_hardware_touch_service servicemanager_33_0 (binder (call transfer)))
+(allow oplus_hardware_touch_service oplus_hardware_touch_service_panel_service (service_manager (add find)))
+
+(allow platform_app_33_0 oplus_hardware_touch_service_panel_service (service_manager (find)))
+(allow system_app_33_0 oplus_hardware_touch_service_panel_service (service_manager (find)))
+(allow priv_app_33_0 oplus_hardware_touch_service_panel_service (service_manager (find)))
+(allow system_server_33_0 oplus_hardware_touch_service_panel_service (service_manager (find)))
+
+(allow platform_app_33_0 oplus_hardware_touch_service (binder (call transfer)))
+(allow system_app_33_0 oplus_hardware_touch_service (binder (call transfer)))
+(allow priv_app_33_0 oplus_hardware_touch_service (binder (call transfer)))
+(allow system_server_33_0 oplus_hardware_touch_service (binder (call transfer)))
+
+(allow oplus_hardware_touch_service platform_app_33_0 (binder (transfer)))
+(allow oplus_hardware_touch_service system_app_33_0 (binder (transfer)))
+(allow oplus_hardware_touch_service priv_app_33_0 (binder (transfer)))
+(allow oplus_hardware_touch_service system_server_33_0 (binder (transfer)))
+(allow oplus_hardware_touch_service system_server_33_0 (binder (call transfer)))
+
+(allow platform_app_33_0 oplus_hardware_touch_service (fd (use)))
+(allow system_app_33_0 oplus_hardware_touch_service (fd (use)))
+(allow priv_app_33_0 oplus_hardware_touch_service (fd (use)))
+(allow system_server_33_0 oplus_hardware_touch_service (fd (use)))
+(allow oplus_hardware_touch_service system_server_33_0 (fd (use)))
+
+; ---------------------------------------------------------------------------
+; Android sensor manager client for pickup/raise-to-wake
+; ---------------------------------------------------------------------------
+(allow oplus_hardware_touch_service sensorservice_service_33_0 (service_manager (find)))
+(allow oplus_hardware_touch_service sensorservice_service_33_0 (binder (call transfer)))
+
+; SensorService talks back to the client process.
+(allow system_server_33_0 oplus_hardware_touch_service (binder (transfer)))
+
+; ---------------------------------------------------------------------------
+; /system/bin/cmd helpers for power wakeup, settings, and input injection
+; ---------------------------------------------------------------------------
+(allow oplus_hardware_touch_service system_file_33_0 (dir (open getattr read search ioctl lock watch watch_reads)))
+(allow oplus_hardware_touch_service system_file_33_0 (file (execute execute_no_trans getattr map open read)))
+(allow oplus_hardware_touch_service system_lib_file_33_0 (dir (open getattr read search ioctl lock watch watch_reads)))
+(allow oplus_hardware_touch_service system_lib_file_33_0 (file (execute read open getattr map)))
+
+(allow oplus_hardware_touch_service settings_service_33_0 (service_manager (find)))
+(allow oplus_hardware_touch_service settings_service_33_0 (binder (call transfer)))
+(allow oplus_hardware_touch_service input_service_33_0 (service_manager (find)))
+(allow oplus_hardware_touch_service input_service_33_0 (binder (call transfer)))
+(allow oplus_hardware_touch_service power_service_33_0 (service_manager (find)))
+(allow oplus_hardware_touch_service power_service_33_0 (binder (call transfer)))
+(allow oplus_hardware_touch_service activity_service_33_0 (service_manager (find)))
+(allow oplus_hardware_touch_service activity_service_33_0 (binder (call transfer)))
